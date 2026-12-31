@@ -20,7 +20,8 @@ const USAGE: &str = "usage:
   xpra-server start :DISPLAY [--xvfb=PATH] [--] COMMAND [ARGUMENT...]
   xpra-server _proxy [DISPLAY]
 
-`start` runs until COMMAND exits, and exits with its status.
+`start` runs COMMAND when the first client connects, to draw for the resolution of its screen,
+until it exits, and exits with its status.
 Without --xvfb it uses the Xvfb beside xpra-server, or else the one on $PATH.
 Connect to it with: xpra --remote-xpra=PATH/TO/xpra-server ssh://HOST/DISPLAY
 Set XPRA_DEBUG=1 for a detailed log.";

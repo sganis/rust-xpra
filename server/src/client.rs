@@ -42,6 +42,20 @@ fn desktop_origin(hello: &Yaml) -> (i32, i32) {
     corners.reduce(|a, b| (a.0.min(b.0), a.1.min(b.1))).unwrap_or((0, 0))
 }
 
+// The resolution of the client's screen. A client that sends it also takes our answer, which is
+// the one the application draws for, and enlarges the windows by what is left only.
+fn screen_dpi(hello: &Yaml) -> u32 {
+    yaml_hash(hello, "display").and_then(|d| yaml_hash(d, "screen-dpi")).map_or(96, yaml_u32).clamp(96, 384)
+}
+
+// The same corner as `desktop_origin`, for a client that enlarges what we send by only `rest`.
+fn scaled_origin(hello: &Yaml, rest: f64) -> (i32, i32) {
+    match integers(yaml_hash(hello, "display").and_then(|d| yaml_hash(d, "unscaled-origin")))[..] {
+        [x, y] => ((x as f64 / rest).round() as i32, (y as f64 / rest).round() as i32),
+        _ => desktop_origin(hello),
+    }
+}
+
 // h264 in the only layout we produce, 4:2:0.
 fn decodes_video(hello: &Yaml) -> bool {
     let Some(encoding) = yaml_hash(hello, "encoding") else {
@@ -135,10 +149,13 @@ impl Server {
             previous.close("new client");
             self.keyboard.release_all()?;
         }
-        self.origin = desktop_origin(hello);
+        let dpi = screen_dpi(hello);
+        self.launch(dpi)?;
+        self.origin = scaled_origin(hello, (dpi as f64 / self.dpi as f64).max(1.0));
         self.video = decodes_video(hello);
         self.send(json!(["hello", {
             "version": env!("CARGO_PKG_VERSION"), "protocol-version": [8, 0], "ping": PING,
+            "display": { "screen-dpi": self.dpi },
         }]));
         self.send(json!(["startup-complete"]));
         for window in self.windows.values_mut() {
@@ -227,6 +244,17 @@ mod tests {
         assert_eq!(desktop_origin(&yaml("{}")), (0, 0));
         let hello = yaml(r#"{"display": {"monitors": {"0": {"geometry": [0, 0, 1920, 1200]}, "1": {"geometry": [-1920, 40, 1920, 1080]}}}}"#);
         assert_eq!(desktop_origin(&hello), (-1920, 0));
+    }
+
+    #[test]
+    fn the_application_draws_for_the_resolution_of_the_screen() {
+        assert_eq!(screen_dpi(&yaml("{}")), 96);
+        assert_eq!(screen_dpi(&yaml("{display: {screen-dpi: 144}}")), 144);
+        assert_eq!(screen_dpi(&yaml("{display: {screen-dpi: 5}}")), 96);
+        let hello = yaml(r#"{"display": {"unscaled-origin": [-2561, 0], "monitors": {"0": {"geometry": [-1707, 0, 1707, 960]}}}}"#);
+        assert_eq!(scaled_origin(&hello, 1.0), (-2561, 0));
+        assert_eq!(scaled_origin(&hello, 1.5), (-1707, 0));
+        assert_eq!(scaled_origin(&yaml(r#"{"display": {"monitors": {"0": {"geometry": [-1707, 0, 1707, 960]}}}}"#), 1.0), (-1707, 0));
     }
 
     #[test]

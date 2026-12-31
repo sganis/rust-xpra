@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use log::{Level, debug, info, log};
+use log::{Level, debug, error, info, log};
 use serde_json::{Value, json};
 use x11rb::connection::Connection;
 use x11rb::protocol::composite::{ConnectionExt as _, Redirect};
@@ -21,6 +21,7 @@ use x11rb::protocol::shm::ConnectionExt as _;
 use x11rb::protocol::xfixes::{ConnectionExt as _, CursorNotifyMask};
 use x11rb::protocol::xproto::*;
 use x11rb::rust_connection::{ReplyError, ReplyOrIdError, RustConnection};
+use x11rb::wrapper::ConnectionExt as _;
 use xpra::net::packet::Packet;
 
 use crate::Result;
@@ -28,7 +29,7 @@ use crate::cursor::cursor_packet;
 use crate::encode::{self, Job, Work};
 use crate::key::Keyboard;
 use crate::peer::Peer;
-use crate::session::Session;
+use crate::session::{Session, resources};
 use crate::window::{Capture, Slot, Window, metadata, title};
 
 // no window is sent more often than this
@@ -72,34 +73,31 @@ pub struct Server {
     pub origin: (i32, i32),
     // whether the client can decode h264
     pub video: bool,
+    // what to run once there is a client, and the resolution of the screen it was started for
+    command: Vec<String>,
+    pub dpi: u32,
+    session: Session,
 }
 
-// Run `command` on a new display until it exits, and return its exit status.
+// Run `command` on a new display until it exits, and return its exit status. It starts with the
+// first client, since most applications only ask once what screen they are drawing for.
 pub fn run(display: u32, xvfb: &str, command: &[String]) -> Result<i32> {
     let (session, x) = Session::start(display, xvfb)?;
     let x = Arc::new(x);
     let (inbox, messages) = channel();
-    let mut server = Server::new(x.clone(), inbox.clone())?;
     let listener = session.listen()?;
+    let mut server = Server::new(x.clone(), inbox.clone(), session, command.to_vec())?;
     let tx = inbox.clone();
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let _ = tx.send(Msg::Connected(stream));
         }
     });
-    let tx = inbox.clone();
     thread::spawn(move || {
         while let Ok(event) = x.wait_for_event() {
-            let _ = tx.send(Msg::X(event));
+            let _ = inbox.send(Msg::X(event));
         }
-        let _ = tx.send(Msg::XLost);
-    });
-    let mut child = session.spawn(command)?;
-    thread::spawn(move || {
-        let code = child.wait().map_or(1, |status| {
-            status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
-        });
-        let _ = inbox.send(Msg::Exited(code));
+        let _ = inbox.send(Msg::XLost);
     });
     info!("display :{display} is ready");
     let code = server.run(&messages)?;
@@ -122,7 +120,7 @@ pub fn survive(result: Result<()>) {
 }
 
 impl Server {
-    fn new(x: Arc<RustConnection>, inbox: Sender<Msg>) -> Result<Server> {
+    fn new(x: Arc<RustConnection>, inbox: Sender<Msg>, session: Session, command: Vec<String>) -> Result<Server> {
         let root = x.setup().roots[0].root;
         x.change_window_attributes(root, &ChangeWindowAttributesAux::new()
             .event_mask(EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY))?.check()?;
@@ -141,8 +139,38 @@ impl Server {
         Ok(Server {
             x, root, atoms, windows: HashMap::new(), keyboard, jobs, inbox,
             client: None, waiting: Vec::new(), connections: 0, sequence: 0, origin: (0, 0),
-            video: false,
+            video: false, command, dpi: 96, session,
         })
+    }
+
+    // Start the application, unless it has been already, to draw for a screen of this resolution.
+    pub fn launch(&mut self, dpi: u32) -> Result<()> {
+        let command = std::mem::take(&mut self.command);
+        if command.is_empty() {
+            return Ok(());
+        }
+        self.dpi = dpi;
+        // left alone at 96, since they would replace those in the user's ~/.Xdefaults
+        if dpi > 96 {
+            self.x.change_property8(PropMode::REPLACE, self.root, AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING,
+                resources(dpi).as_bytes())?.check()?;
+        }
+        let inbox = self.inbox.clone();
+        match self.session.spawn(&command, dpi) {
+            Ok(mut child) => {
+                thread::spawn(move || {
+                    let code = child.wait().map_or(1, |status| {
+                        status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
+                    });
+                    let _ = inbox.send(Msg::Exited(code));
+                });
+            }
+            Err(e) => {
+                error!("{e}");
+                inbox.send(Msg::Exited(1))?;
+            }
+        }
+        Ok(())
     }
 
     fn run(&mut self, messages: &Receiver<Msg>) -> Result<i32> {

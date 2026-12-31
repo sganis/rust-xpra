@@ -114,15 +114,31 @@ impl Session {
         Ok(UnixListener::bind(socket)?)
     }
 
-    pub fn spawn(&self, command: &[String]) -> Result<Child> {
-        Command::new(&command[0]).args(&command[1..])
+    // Run the application, for a screen of this resolution: see `resources` for the rest of it.
+    pub fn spawn(&self, command: &[String], dpi: u32) -> Result<Child> {
+        let mut child = Command::new(&command[0]);
+        child.args(&command[1..])
             .env("DISPLAY", format!(":{}", self.display))
             .env("XAUTHORITY", self.dir.join("Xauthority"))
             // or else it follows from the height of the display, which makes for a huge pointer
             .env("XCURSOR_SIZE", "24")
-            .spawn()
+            // Qt 5 would round 150% up to 200%
+            .env("QT_SCALE_FACTOR_ROUNDING_POLICY", "PassThrough");
+        // Java does not look at the resources, and knows whole numbers only
+        let scale = (dpi + 48) / 96;
+        if scale > 1 {
+            let own = std::env::var("JAVA_TOOL_OPTIONS").unwrap_or_default();
+            child.env("JAVA_TOOL_OPTIONS", format!("-Dsun.java2d.uiScale={scale} {own}"));
+        }
+        child.spawn()
             .map_err(|e| format!("cannot run {}: {e}", command[0]).into())
     }
+}
+
+// The X resources that have applications draw for a screen of this resolution. The font xterm uses by
+// default is a bitmap, which has a single size.
+pub fn resources(dpi: u32) -> String {
+    format!("Xft.dpi:\t{dpi}\nXTerm*faceName:\tmonospace\n")
 }
 
 impl Drop for Session {
