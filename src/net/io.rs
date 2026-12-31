@@ -143,6 +143,22 @@ pub fn make_header(data: &[u8]) -> Vec<u8>{
 }
 
 
+// A whole packet as it goes on the wire, preceded by one of its binary fields as an out-of-band
+// chunk: `chunk` is that field's index and its data. This is how the server sends pictures.
+pub fn frame_packet(data: &[u8], chunk: Option<(u8, &[u8])>) -> Vec<u8> {
+    let mut packet = Vec::with_capacity(16 + data.len() + chunk.map_or(0, |(_, item)| item.len()));
+    if let Some((index, item)) = chunk {
+        packet.extend_from_slice(&make_header(item));
+        packet[1] = 0;          // a chunk names no packet encoder
+        packet[3] = index;
+        packet.extend_from_slice(item);
+    }
+    packet.extend_from_slice(&make_header(data));
+    packet.extend_from_slice(data);
+    packet
+}
+
+
 pub fn write_packet(stream: &mut Connection, data: &[u8]) -> Result<(), Error> {
     let mut packet = make_header(data);
     packet.extend_from_slice(data);
@@ -152,7 +168,7 @@ pub fn write_packet(stream: &mut Connection, data: &[u8]) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{make_header, read_packet, RawPacket, MAX_CHUNKS};
+    use super::{frame_packet, make_header, read_packet, RawPacket, MAX_CHUNKS};
     use std::io::ErrorKind;
 
     // One framed item as it appears on the wire: the 8-byte header followed by the payload. The
@@ -173,6 +189,15 @@ mod tests {
     // side is dropped before unwrapping rather than deriving it just for the tests.
     fn err(wire: &[u8]) -> ErrorKind {
         read(wire).map(|_| ()).unwrap_err().kind()
+    }
+
+    #[test]
+    fn a_framed_chunk_reads_back_as_the_field_it_belongs_to() {
+        let packet = read(&frame_packet(b"[\"window-draw\"]", Some((7, b"pixels")))).unwrap();
+        assert_eq!(packet.payload, b"[\"window-draw\"]");
+        assert_eq!(packet.chunks[&7], b"pixels");
+        let packet = read(&frame_packet(b"[\"ping\"]", None)).unwrap();
+        assert!(packet.chunks.is_empty());
     }
 
     #[test]

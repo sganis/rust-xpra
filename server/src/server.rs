@@ -1,0 +1,319 @@
+// server/src/server.rs
+// The session: a window manager for the application on one side, an xpra server on the other.
+//
+// Everything that happens arrives as a `Msg` on one channel and is handled on this one thread.
+// The threads behind the channel only wait: for the X server, for the client, for the encoder.
+use std::collections::HashMap;
+use std::os::unix::process::ExitStatusExt;
+use std::os::unix::net::UnixStream;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use log::{Level, debug, info, log};
+use serde_json::{Value, json};
+use x11rb::connection::Connection;
+use x11rb::protocol::composite::{ConnectionExt as _, Redirect};
+use x11rb::protocol::damage::ConnectionExt as _;
+use x11rb::protocol::Event;
+use x11rb::protocol::shm::ConnectionExt as _;
+use x11rb::protocol::xfixes::{ConnectionExt as _, CursorNotifyMask};
+use x11rb::protocol::xproto::*;
+use x11rb::rust_connection::{ReplyError, ReplyOrIdError, RustConnection};
+use xpra::net::packet::Packet;
+
+use crate::Result;
+use crate::cursor::cursor_packet;
+use crate::encode::{self, Job};
+use crate::key::Keyboard;
+use crate::peer::Peer;
+use crate::session::Session;
+use crate::window::{Slot, Window, metadata, title};
+
+// no window is sent more often than this
+const FRAME: Duration = Duration::from_millis(16);
+// how long a window has to stay still before a jpeg of it is replaced by the exact picture
+const REFRESH: Duration = Duration::from_millis(150);
+// frames on their way to the client: more than this would only add delay
+const FRAMES: usize = 2;
+
+pub enum Msg {
+    X(Event),
+    XLost,
+    Connected(UnixStream),
+    Packet(u64, Packet),
+    Gone(u64),
+    Encoded { wid: u32, slot: Slot, lossy: bool },
+    Exited(i32),
+}
+
+x11rb::atom_manager! {
+    pub Atoms: AtomsCookie {
+        _NET_WM_NAME,
+        UTF8_STRING,
+        WM_DELETE_WINDOW,
+        WM_PROTOCOLS,
+    }
+}
+
+pub struct Server {
+    pub x: Arc<RustConnection>,
+    pub root: u32,
+    pub atoms: Atoms,
+    pub windows: HashMap<u32, Window>,
+    pub keyboard: Keyboard,
+    jobs: Sender<Job>,
+    pub inbox: Sender<Msg>,
+    // the connection that has said hello, and those that have not yet
+    pub client: Option<Peer>,
+    pub waiting: Vec<Peer>,
+    pub connections: u64,
+    sequence: u64,
+    // the top left corner of the client's desktop, which is our (0, 0)
+    pub origin: (i32, i32),
+}
+
+// Run `command` on a new display until it exits, and return its exit status.
+pub fn run(display: u32, xvfb: &str, command: &[String]) -> Result<i32> {
+    let (session, x) = Session::start(display, xvfb)?;
+    let x = Arc::new(x);
+    let (inbox, messages) = channel();
+    let mut server = Server::new(x.clone(), inbox.clone())?;
+    let listener = session.listen()?;
+    let tx = inbox.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let _ = tx.send(Msg::Connected(stream));
+        }
+    });
+    let tx = inbox.clone();
+    thread::spawn(move || {
+        while let Ok(event) = x.wait_for_event() {
+            let _ = tx.send(Msg::X(event));
+        }
+        let _ = tx.send(Msg::XLost);
+    });
+    let mut child = session.spawn(command)?;
+    thread::spawn(move || {
+        let code = child.wait().map_or(1, |status| {
+            status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
+        });
+        let _ = inbox.send(Msg::Exited(code));
+    });
+    info!("display :{display} is ready");
+    let code = server.run(&messages)?;
+    info!("the application exited with status {code}");
+    if let Some(client) = server.client.take() {
+        let _ = client.close("server shutdown").join();
+    }
+    Ok(code)
+}
+
+// One thing that went wrong does not end the session. What the X server reports is about a single
+// request, typically on a window that has just gone; losing the X server itself is `Msg::XLost`.
+pub fn survive(result: Result<()>) {
+    let Err(e) = result else {
+        return;
+    };
+    let reported = matches!(e.downcast_ref(), Some(ReplyError::X11Error(_)))
+        || matches!(e.downcast_ref(), Some(ReplyOrIdError::X11Error(_)));
+    log!(if reported { Level::Debug } else { Level::Warn }, "{e}");
+}
+
+impl Server {
+    fn new(x: Arc<RustConnection>, inbox: Sender<Msg>) -> Result<Server> {
+        let root = x.setup().roots[0].root;
+        x.change_window_attributes(root, &ChangeWindowAttributesAux::new()
+            .event_mask(EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY))?.check()?;
+        // an extension only works once its version has been asked for
+        x.composite_query_version(0, 4)?.reply()?;
+        x.damage_query_version(1, 1)?.reply()?;
+        x.xfixes_query_version(5, 0)?.reply()?;
+        x.shm_query_version()?.reply()?;
+        x.composite_redirect_subwindows(root, Redirect::MANUAL)?.check()?;
+        x.xfixes_select_cursor_input(root, CursorNotifyMask::DISPLAY_CURSOR)?;
+        let atoms = Atoms::new(&*x)?.reply()?;
+        let keyboard = Keyboard::new(x.clone())?;
+        let (jobs, queue) = channel();
+        let done = inbox.clone();
+        thread::spawn(move || encode::run(queue, done));
+        Ok(Server {
+            x, root, atoms, windows: HashMap::new(), keyboard, jobs, inbox,
+            client: None, waiting: Vec::new(), connections: 0, sequence: 0, origin: (0, 0),
+        })
+    }
+
+    fn run(&mut self, messages: &Receiver<Msg>) -> Result<i32> {
+        loop {
+            let wait = self.paint()?;
+            self.x.flush()?;
+            let first = match wait {
+                None => messages.recv()?,
+                Some(wait) => match messages.recv_timeout(wait) {
+                    Ok(message) => message,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(e) => return Err(e.into()),
+                },
+            };
+            // all there is, so that a burst of changes makes one picture
+            for message in std::iter::once(first).chain(messages.try_iter()) {
+                let result = match message {
+                    Msg::X(event) => self.x_event(event),
+                    Msg::XLost => return Err("lost the X server".into()),
+                    Msg::Connected(stream) => self.connected(stream),
+                    Msg::Packet(id, packet) => self.packet(id, &packet),
+                    Msg::Gone(id) => self.gone(id),
+                    Msg::Encoded { wid, slot, lossy } => self.encoded(wid, slot, lossy),
+                    Msg::Exited(code) => return Ok(code),
+                };
+                survive(result);
+            }
+        }
+    }
+
+    pub fn send(&self, packet: Value) {
+        if let Some(client) = &self.client {
+            client.send(packet);
+        }
+    }
+
+    // ---- pictures ----
+
+    // Capture whatever is due, and return how long to wait for what is not.
+    fn paint(&mut self) -> Result<Option<Duration>> {
+        let Some(client) = &self.client else {
+            return Ok(None);
+        };
+        let now = Instant::now();
+        let mut wait: Option<Duration> = None;
+        for window in self.windows.values_mut().filter(|window| window.frames.len() < FRAMES) {
+            let changed = window.dirty || window.full;
+            if !changed && !window.lossy {
+                continue;
+            }
+            let due = window.last + if changed { FRAME } else { REFRESH };
+            if due > now {
+                wait = Some(wait.map_or(due - now, |wait| wait.min(due - now)));
+                continue;
+            }
+            let mut captured = None;
+            survive(window.capture(&self.x, !changed).map(|result| captured = result));
+            let Some((areas, slot)) = captured else {
+                continue;
+            };
+            window.last = now;
+            let sequence = self.sequence + 1;
+            self.sequence += areas.len() as u64;
+            window.frames.push_back(self.sequence);
+            if !changed {
+                window.lossy = false;
+            }
+            self.jobs.send(Job { wid: window.id, areas, slot, lossless: !changed, sequence, out: client.out.clone() })?;
+        }
+        Ok(wait)
+    }
+
+    fn encoded(&mut self, wid: u32, slot: Slot, lossy: bool) -> Result<()> {
+        match self.windows.get_mut(&wid) {
+            Some(window) => {
+                window.lossy |= lossy;
+                window.give_back(&self.x, slot)
+            }
+            None => slot.free(&self.x),
+        }
+    }
+
+    // ---- the application ----
+
+    fn x_event(&mut self, event: Event) -> Result<()> {
+        match event {
+            Event::DamageNotify(e) => {
+                if let Some(window) = self.windows.get_mut(&e.drawable) {
+                    window.dirty = true;
+                }
+            }
+            Event::MapRequest(e) => self.map(e.window)?,
+            Event::UnmapNotify(UnmapNotifyEvent { window, .. })
+            | Event::DestroyNotify(DestroyNotifyEvent { window, .. }) => {
+                if let Some(window) = self.windows.remove(&window) {
+                    self.send(json!(["window-destroy", window.id]));
+                    window.free(&self.x)?;
+                }
+            }
+            Event::ConfigureRequest(e) => self.configure_request(&e)?,
+            Event::ConfigureNotify(e) => {
+                if let Some(window) = self.windows.get_mut(&e.window) {
+                    (window.x, window.y) = (e.x, e.y);
+                    if (window.w, window.h) != (e.width, e.height) {
+                        window.resized(&self.x)?;
+                    }
+                }
+            }
+            Event::PropertyNotify(e) => {
+                let named = e.atom == self.atoms._NET_WM_NAME || e.atom == u32::from(AtomEnum::WM_NAME);
+                if named && self.windows.contains_key(&e.window) {
+                    let title = title(&self.x, e.window, self.atoms._NET_WM_NAME, self.atoms.UTF8_STRING)?;
+                    self.send(json!(["window-metadata", e.window, { "title": title }]));
+                }
+            }
+            Event::XfixesCursorNotify(_) => self.send_cursor()?,
+            Event::MappingNotify(e) if e.request == Mapping::KEYBOARD => self.keyboard.reload()?,
+            Event::Error(e) => debug!("{e:?}"),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn map(&mut self, id: u32) -> Result<()> {
+        self.x.configure_window(id, &ConfigureWindowAux::new().border_width(0))?;
+        self.x.change_window_attributes(id, &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE))?;
+        self.x.map_window(id)?;
+        let window = Window::new(&self.x, id)?;
+        self.announce(&window)?;
+        self.windows.insert(id, window);
+        Ok(())
+    }
+
+    pub fn announce(&self, w: &Window) -> Result<()> {
+        if self.client.is_some() {
+            let metadata = metadata(&self.x, w.id, self.atoms._NET_WM_NAME, self.atoms.UTF8_STRING)?;
+            self.send(json!(["window-create", w.id, w.x, w.y, w.w, w.h, metadata, {}]));
+        }
+        Ok(())
+    }
+
+    // The application asks for another place or size for its window, and gets it.
+    fn configure_request(&mut self, e: &ConfigureRequestEvent) -> Result<()> {
+        self.x.configure_window(e.window, &ConfigureWindowAux::from_configure_request(e))?;
+        let Some(window) = self.windows.get_mut(&e.window) else {
+            return Ok(());
+        };
+        // asked for rather than worked out, since an earlier request may not have been reported yet
+        let now = self.x.get_geometry(e.window)?.reply()?;
+        let moved = (window.x, window.y) != (now.x, now.y);
+        let resized = (window.w, window.h) != (now.width, now.height);
+        (window.x, window.y) = (now.x, now.y);
+        if resized {
+            window.resized(&self.x)?;
+        }
+        if !moved && !resized {
+            return Ok(());
+        }
+        window.resizes += 1;
+        let (wid, counter) = (window.id, window.resizes);
+        self.send(match moved {
+            false => json!(["window-resized", wid, now.width, now.height, counter]),
+            true => json!(["window-move-resize", wid, now.x, now.y, now.width, now.height, counter]),
+        });
+        Ok(())
+    }
+
+    pub fn send_cursor(&self) -> Result<()> {
+        if let Some(client) = &self.client {
+            let cursor = self.x.xfixes_get_cursor_image()?.reply()?;
+            let _ = client.out.send(cursor_packet(&cursor));
+        }
+        Ok(())
+    }
+}
