@@ -1,9 +1,29 @@
 // server/src/cursor.rs
 // The pointer's shape, as the png image that is the only cursor encoding the client takes.
 use serde_json::json;
-use x11rb::protocol::xfixes::GetCursorImageAndNameReply;
+use x11rb::connection::Connection;
+use x11rb::protocol::xfixes::{ConnectionExt as _, GetCursorImageAndNameReply};
+use x11rb::protocol::xproto::{ChangeWindowAttributesAux, ConnectionExt as _};
+use x11rb::rust_connection::RustConnection;
 
+use crate::Result;
 use crate::peer::encode;
+
+// the arrow in the X cursor font, whose mask is the glyph after it
+const LEFT_PTR: u16 = 68;
+
+// Have an arrow over the windows whose application does not choose a pointer, as dialogs and menus
+// often do not: they show that of the root window, which starts out as a cross.
+pub fn set_default(x: &RustConnection, root: u32) -> Result<()> {
+    let (font, arrow) = (x.generate_id()?, x.generate_id()?);
+    x.open_font(font, b"cursor")?.check()?;
+    x.create_glyph_cursor(arrow, font, font, LEFT_PTR, LEFT_PTR + 1, 0, 0, 0, 0xffff, 0xffff, 0xffff)?.check()?;
+    x.close_font(font)?;
+    // for the client to show its own arrow, since the ones in this font have no name
+    x.xfixes_set_cursor_name(arrow, b"left_ptr")?;
+    x.change_window_attributes(root, &ChangeWindowAttributesAux::new().cursor(arrow))?.check()?;
+    Ok(())
+}
 
 // ["cursor-data", encoding, w, h, xhot, yhot, serial, pixels, name]
 pub fn cursor_packet(cursor: &GetCursorImageAndNameReply) -> Vec<u8> {

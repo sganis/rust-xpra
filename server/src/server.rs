@@ -25,7 +25,7 @@ use x11rb::wrapper::ConnectionExt as _;
 use xpra::net::packet::Packet;
 
 use crate::Result;
-use crate::cursor::cursor_packet;
+use crate::cursor::{self, cursor_packet};
 use crate::encode::{self, Job, Work};
 use crate::key::Keyboard;
 use crate::peer::Peer;
@@ -131,6 +131,7 @@ impl Server {
         x.shm_query_version()?.reply()?;
         x.composite_redirect_subwindows(root, Redirect::MANUAL)?.check()?;
         x.xfixes_select_cursor_input(root, CursorNotifyMask::DISPLAY_CURSOR)?;
+        cursor::set_default(&x, root)?;
         let atoms = Atoms::new(&*x)?.reply()?;
         let keyboard = Keyboard::new(x.clone())?;
         let (jobs, queue) = channel();
