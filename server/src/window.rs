@@ -1,7 +1,7 @@
 // server/src/window.rs
 // One top-level window: its pixels, what has changed in them, and what the client is told of it.
 use std::collections::VecDeque;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 use x11rb::connection::Connection;
@@ -15,6 +15,14 @@ use x11rb::rust_connection::{ReplyOrIdError, RustConnection};
 
 use crate::Result;
 
+// up to this many pixels, lossless is always the quicker and the smaller choice
+pub const SMALL: u32 = 256 * 256;
+// what makes a window one that moves: this many changes larger than that, within this time
+const MOVES: usize = 6;
+const MOTION: Duration = Duration::from_secs(2);
+// how long a window has to stay still before a lossy picture of it is replaced by the exact one
+const REFRESH: Duration = Duration::from_millis(150);
+
 type XResult<T> = std::result::Result<T, ReplyOrIdError>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,9 +34,49 @@ pub struct Rect {
 }
 
 impl Rect {
-    fn size(&self) -> u32 {
+    pub fn size(&self) -> u32 {
         self.w as u32 * self.h as u32
     }
+
+    // the smallest area that holds both
+    fn and(self, other: Rect) -> Rect {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        let (right, bottom) = ((self.x + self.w).max(other.x + other.w), (self.y + self.h).max(other.y + other.h));
+        Rect { x, y, w: right - x, h: bottom - y }
+    }
+}
+
+fn total(areas: &[Rect]) -> u32 {
+    areas.iter().map(Rect::size).sum()
+}
+
+// The part of a window that moves, if any: `video` is what it was until now, and `moves` the times
+// of the last large changes. It only grows, since every change of size starts the video over.
+fn motion(areas: &[Rect], video: Option<Rect>, moves: &mut VecDeque<Instant>, now: Instant) -> Option<Rect> {
+    if total(areas) <= SMALL {
+        return video;
+    }
+    moves.push_back(now);
+    if moves.len() > MOVES {
+        moves.pop_front();
+    }
+    if moves.len() < MOVES || now - moves[0] > MOTION {
+        return None;
+    }
+    areas.iter().copied().chain(video).reduce(Rect::and)
+}
+
+// h264 only does even sizes, so an odd last column or row goes by itself.
+fn even(area: Rect) -> Vec<Rect> {
+    let (w, h) = (area.w & !1, area.h & !1);
+    let mut areas = vec![Rect { w, h, ..area }];
+    if w != area.w {
+        areas.push(Rect { x: area.x + w, w: 1, ..area });
+    }
+    if h != area.h {
+        areas.push(Rect { y: area.y + h, w, h: 1, ..area });
+    }
+    areas
 }
 
 // A shared memory segment the X server writes a picture into.
@@ -81,6 +129,14 @@ impl Drop for Slot {
     }
 }
 
+pub struct Capture {
+    // what to send, whose pixels follow one another in the slot
+    pub areas: Vec<Rect>,
+    pub slot: Slot,
+    // the first area is the next frame of a video
+    pub moving: bool,
+}
+
 pub struct Window {
     pub id: u32,
     pub x: i16,
@@ -93,11 +149,14 @@ pub struct Window {
     pixmap: u32,
     // free ones only: the others are with the encoder
     slots: Vec<Slot>,
-    // some of it has changed / all of it has to be sent / the client has a jpeg of it
+    // some of it has changed / all of it has to be sent / the client has a lossy picture of it
     pub dirty: bool,
     pub full: bool,
     pub lossy: bool,
     pub last: Instant,
+    // when the last large changes were, and the part of the window being sent as video
+    moves: VecDeque<Instant>,
+    video: Option<Rect>,
     // the last sequence number of each frame the client has not acknowledged yet
     pub frames: VecDeque<u64>,
     // the size the client last reported
@@ -117,6 +176,7 @@ impl Window {
         Ok(Window {
             id, x: geometry.x, y: geometry.y, w, h, damage, region, pixmap, slots: Vec::new(),
             dirty: false, full: true, lossy: false, last: Instant::now(), frames: VecDeque::new(),
+            moves: VecDeque::new(), video: None,
             // the count starts at 1, since 0 means that we do not keep one
             seen: (w, h), resizes: 1,
         })
@@ -129,7 +189,7 @@ impl Window {
         x.composite_name_window_pixmap(self.id, self.pixmap)?;
         let geometry = x.get_geometry(self.pixmap)?.reply()?;
         (self.w, self.h) = (geometry.width, geometry.height);
-        self.full = true;
+        (self.full, self.video) = (true, None);
         Ok(())
     }
 
@@ -147,17 +207,35 @@ impl Window {
         Ok(())
     }
 
+    // How long to wait after the last picture before sending the exact one. Longer for what moves
+    // slowly, or every step of it would be sent twice.
+    pub fn refresh(&self) -> Duration {
+        match (self.video, self.moves.front(), self.moves.back()) {
+            (Some(_), Some(first), Some(last)) => REFRESH.max((*last - *first) * 2 / (MOVES as u32 - 1)),
+            _ => REFRESH,
+        }
+    }
+
     // Copy what has changed, or everything, out of the window.
-    pub fn capture(&mut self, x: &RustConnection, all: bool) -> Result<Option<(Vec<Rect>, Slot)>> {
+    pub fn capture(&mut self, x: &RustConnection, all: bool, video: bool) -> Result<Option<Capture>> {
         x.damage_subtract(self.damage, x11rb::NONE, self.region)?;
         let changed = x.xfixes_fetch_region(self.region)?.reply()?.rectangles;
-        let areas = match all || self.full {
+        let mut areas = match all || self.full {
             true => vec![Rect { x: 0, y: 0, w: self.w, h: self.h }],
             false => areas(&changed, self.w, self.h),
         };
         (self.dirty, self.full) = (false, false);
         if areas.is_empty() {
             return Ok(None);
+        }
+        self.video = match all || !video {
+            true => None,
+            false => motion(&areas, self.video, &mut self.moves, Instant::now()),
+        };
+        // a small change to a window that moves is still sent by itself
+        let moving = self.video.is_some() && total(&areas) > SMALL;
+        if let (true, Some(region)) = (moving, self.video) {
+            areas = even(region);
         }
         let len = self.w as usize * self.h as usize * 4;
         let slot = loop {
@@ -179,7 +257,7 @@ impl Window {
         for image in pending {
             image.reply()?;
         }
-        Ok(Some((areas, slot)))
+        Ok(Some(Capture { areas, slot, moving }))
     }
 
     // Everything but the window itself, which the application has already destroyed or unmapped.
@@ -203,17 +281,10 @@ fn areas(changed: &[Rectangle], w: u16, h: u16) -> Vec<Rect> {
         let ((x, w), (y, h)) = (clip(r.x, r.width, w), clip(r.y, r.height, h));
         Rect { x, y, w, h }
     }).filter(|r| r.size() > 0).collect();
-    let Some(first) = rects.first() else {
+    let Some(bounds) = rects.iter().copied().reduce(Rect::and) else {
         return rects;
     };
-    let (mut left, mut top, mut right, mut bottom) = (first.x, first.y, 0, 0);
-    for r in &rects {
-        (left, top) = (left.min(r.x), top.min(r.y));
-        (right, bottom) = (right.max(r.x + r.w), bottom.max(r.y + r.h));
-    }
-    let bounds = Rect { x: left, y: top, w: right - left, h: bottom - top };
-    let total: u32 = rects.iter().map(Rect::size).sum();
-    if rects.len() <= 8 && total * 2 <= bounds.size() {
+    if rects.len() <= 8 && total(&rects) * 2 <= bounds.size() {
         return rects;
     }
     // most of the window: all of it compresses better than an odd-shaped part
@@ -288,6 +359,29 @@ mod tests {
     #[test]
     fn most_of_the_window_becomes_all_of_it() {
         assert_eq!(changed(&[(5, 5, 990, 780)]), [rect(0, 0, 1000, 800)]);
+    }
+
+    #[test]
+    fn a_window_moves_after_several_large_changes_in_a_row() {
+        let (start, mut moves) = (Instant::now(), VecDeque::new());
+        let scene = [rect(100, 100, 600, 400)];
+        let mut at = |ms, areas: &[Rect], video| motion(areas, video, &mut moves, start + Duration::from_millis(ms));
+        for i in 0..5 {
+            assert_eq!(at(i * 33, &scene, None), None);
+        }
+        assert_eq!(at(165, &scene, None), Some(scene[0]));
+        // a small change neither moves it nor stops it
+        assert_eq!(at(170, &[rect(0, 0, 10, 10)], Some(scene[0])), Some(scene[0]));
+        // it grows to hold what moves, and does not shrink back
+        assert_eq!(at(200, &[rect(50, 100, 600, 400)], Some(scene[0])), Some(rect(50, 100, 650, 400)));
+        // too long ago to be the same movement
+        assert_eq!(at(9000, &scene, Some(scene[0])), None);
+    }
+
+    #[test]
+    fn a_video_has_an_even_size() {
+        assert_eq!(even(rect(5, 6, 300, 200)), [rect(5, 6, 300, 200)]);
+        assert_eq!(even(rect(5, 6, 301, 201)), [rect(5, 6, 300, 200), rect(305, 6, 1, 201), rect(5, 206, 300, 1)]);
     }
 
     #[test]

@@ -25,16 +25,14 @@ use xpra::net::packet::Packet;
 
 use crate::Result;
 use crate::cursor::cursor_packet;
-use crate::encode::{self, Job};
+use crate::encode::{self, Job, Work};
 use crate::key::Keyboard;
 use crate::peer::Peer;
 use crate::session::Session;
-use crate::window::{Slot, Window, metadata, title};
+use crate::window::{Capture, Slot, Window, metadata, title};
 
 // no window is sent more often than this
 const FRAME: Duration = Duration::from_millis(16);
-// how long a window has to stay still before a jpeg of it is replaced by the exact picture
-const REFRESH: Duration = Duration::from_millis(150);
 // frames on their way to the client: more than this would only add delay
 const FRAMES: usize = 2;
 
@@ -63,7 +61,7 @@ pub struct Server {
     pub atoms: Atoms,
     pub windows: HashMap<u32, Window>,
     pub keyboard: Keyboard,
-    jobs: Sender<Job>,
+    jobs: Sender<Work>,
     pub inbox: Sender<Msg>,
     // the connection that has said hello, and those that have not yet
     pub client: Option<Peer>,
@@ -72,6 +70,8 @@ pub struct Server {
     sequence: u64,
     // the top left corner of the client's desktop, which is our (0, 0)
     pub origin: (i32, i32),
+    // whether the client can decode h264
+    pub video: bool,
 }
 
 // Run `command` on a new display until it exits, and return its exit status.
@@ -141,6 +141,7 @@ impl Server {
         Ok(Server {
             x, root, atoms, windows: HashMap::new(), keyboard, jobs, inbox,
             client: None, waiting: Vec::new(), connections: 0, sequence: 0, origin: (0, 0),
+            video: false,
         })
     }
 
@@ -192,14 +193,14 @@ impl Server {
             if !changed && !window.lossy {
                 continue;
             }
-            let due = window.last + if changed { FRAME } else { REFRESH };
+            let due = window.last + if changed { FRAME } else { window.refresh() };
             if due > now {
                 wait = Some(wait.map_or(due - now, |wait| wait.min(due - now)));
                 continue;
             }
             let mut captured = None;
-            survive(window.capture(&self.x, !changed).map(|result| captured = result));
-            let Some((areas, slot)) = captured else {
+            survive(window.capture(&self.x, !changed, self.video).map(|result| captured = result));
+            let Some(Capture { areas, slot, moving }) = captured else {
                 continue;
             };
             window.last = now;
@@ -209,7 +210,10 @@ impl Server {
             if !changed {
                 window.lossy = false;
             }
-            self.jobs.send(Job { wid: window.id, areas, slot, lossless: !changed, sequence, out: client.out.clone() })?;
+            self.jobs.send(Work::Encode(Job {
+                wid: window.id, client: client.id, areas, slot, lossless: !changed, moving, sequence,
+                out: client.out.clone(),
+            }))?;
         }
         Ok(wait)
     }
@@ -238,6 +242,7 @@ impl Server {
             | Event::DestroyNotify(DestroyNotifyEvent { window, .. }) => {
                 if let Some(window) = self.windows.remove(&window) {
                     self.send(json!(["window-destroy", window.id]));
+                    self.jobs.send(Work::Forget(window.id))?;
                     window.free(&self.x)?;
                 }
             }

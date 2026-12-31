@@ -1,62 +1,97 @@
 // server/src/encode.rs
 // The encoder thread: turns captured pixels into `window-draw` packets.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender};
 
 use libwebp_sys::*;
-use log::error;
-use serde_json::json;
+use log::{error, warn};
+use serde_json::{Value, json};
 use turbojpeg::{Compressor, Image, PixelFormat, Subsamp};
 
 use crate::Result;
 use crate::peer::encode;
 use crate::server::Msg;
-use crate::window::{Rect, Slot};
+use crate::video::Stream;
+use crate::window::{Rect, SMALL, Slot};
 
-// up to this many pixels, lossless is always the quicker and the smaller choice
-const SMALL: usize = 256 * 256;
 // what makes a picture text or drawing rather than a photo, and how many pixels to look at
 const FEW_COLOURS: usize = 256;
 const SAMPLES: usize = 4096;
+// how many rows to look at to tell text from a drawing
+const ROWS: usize = 16;
 const JPEG_QUALITY: i32 = 92;
+
+pub enum Work {
+    Encode(Job),
+    // the window is gone
+    Forget(u32),
+}
 
 pub struct Job {
     pub wid: u32,
+    pub client: u64,
     // the areas to send, whose pixels follow one another in the slot
     pub areas: Vec<Rect>,
     pub slot: Slot,
     pub lossless: bool,
+    // the first area is the next frame of a video
+    pub moving: bool,
     // the sequence number of the first area
     pub sequence: u64,
     pub out: Sender<Vec<u8>>,
 }
 
-pub fn run(jobs: Receiver<Job>, inbox: Sender<Msg>) {
-    let mut jpeg = match new_jpeg() {
+struct Video {
+    client: u64,
+    area: Rect,
+    // none when the area cannot be encoded
+    stream: Option<Stream>,
+}
+
+struct Encoder {
+    jpeg: Compressor,
+    videos: HashMap<u32, Video>,
+}
+
+pub fn run(queue: Receiver<Work>, inbox: Sender<Msg>) {
+    let jpeg = match new_jpeg() {
         Ok(jpeg) => jpeg,
         Err(e) => return error!("no jpeg encoder: {e}"),
     };
-    for job in jobs {
+    let mut encoder = Encoder { jpeg, videos: HashMap::new() };
+    for work in queue {
+        let job = match work {
+            Work::Encode(job) => job,
+            Work::Forget(wid) => {
+                encoder.videos.remove(&wid);
+                continue;
+            }
+        };
         let mut offset = 0;
         let mut lossy = false;
         for (i, area) in job.areas.iter().enumerate() {
-            let (w, h) = (area.w as usize, area.h as usize);
-            let pixels = &job.slot.pixels()[offset..offset + w * h * 4];
-            offset += w * h * 4;
-            let exact = job.lossless || w * h <= SMALL || few_colours(pixels);
-            let encoded = if exact { webp(pixels, w, h) } else { to_jpeg(&mut jpeg, pixels, w, h) };
+            let end = offset + area.size() as usize * 4;
+            let (coding, frame, encoded) = encoder.encode(&job, *area, &job.slot.pixels()[offset..end]);
+            offset = end;
             let data = match encoded {
                 Ok(data) => data,
                 Err(e) => {
                     // sent all the same: the client acknowledges it, which is what moves us on
-                    error!("cannot encode {w}x{h}: {e}");
+                    error!("cannot encode {area:?} as {coding}: {e}");
                     Vec::new()
                 }
             };
-            lossy |= !exact;
+            lossy |= coding != "webp";
+            let mut options = json!({ "flush": job.areas.len() - 1 - i });
+            if let Some(frame) = frame {
+                options["frame"] = frame.into();
+                if frame == 0 {
+                    options["full-range"] = Value::Bool(true);
+                }
+            }
             let packet = json!([
-                "window-draw", job.wid, area.x, area.y, w, h, if exact { "webp" } else { "jpeg" },
-                "", job.sequence + i as u64, w * 4, { "flush": job.areas.len() - 1 - i },
+                "window-draw", job.wid, area.x, area.y, area.w, area.h, coding,
+                "", job.sequence + i as u64, area.w as u32 * 4, options,
             ]);
             // fails when that client is gone, which the session finds out by itself
             let _ = job.out.send(encode(&packet, Some((7, &data))));
@@ -64,6 +99,43 @@ pub fn run(jobs: Receiver<Job>, inbox: Sender<Msg>) {
         if inbox.send(Msg::Encoded { wid: job.wid, slot: job.slot, lossy }).is_err() {
             return;
         }
+    }
+}
+
+impl Encoder {
+    // The encoding chosen for an area, its number if it is the frame of a video, and its data.
+    fn encode(&mut self, job: &Job, area: Rect, pixels: &[u8]) -> (&'static str, Option<u64>, Result<Vec<u8>>) {
+        let (w, h) = (area.w as usize, area.h as usize);
+        if area.size() <= SMALL {
+            return ("webp", None, webp(pixels, w, h));
+        }
+        let exact = job.lossless || few_colours(pixels) && (!job.moving || is_text(pixels, w));
+        if job.moving && !exact {
+            if let Some(stream) = self.stream(job, area) {
+                return ("h264", Some(stream.frames), stream.encode(pixels));
+            }
+        } else {
+            // it has stopped, so the video is over
+            self.videos.remove(&job.wid);
+        }
+        match exact {
+            true => ("webp", None, webp(pixels, w, h)),
+            false => ("jpeg", None, to_jpeg(&mut self.jpeg, pixels, w, h)),
+        }
+    }
+
+    // The video this window is showing, a new one if it is not of the same area for the same client.
+    fn stream(&mut self, job: &Job, area: Rect) -> Option<&mut Stream> {
+        let current = self.videos.get(&job.wid).is_some_and(|v| v.client == job.client && v.area == area);
+        if !current {
+            // has the client start over with its decoder too
+            let _ = job.out.send(encode(&json!(["window-eos", job.wid]), None));
+            let stream = Stream::new(area.w as usize, area.h as usize)
+                .inspect_err(|e| warn!("no video for {area:?}: {e}"))
+                .ok();
+            self.videos.insert(job.wid, Video { client: job.client, area, stream });
+        }
+        self.videos.get_mut(&job.wid)?.stream.as_mut()
     }
 }
 
@@ -76,6 +148,26 @@ fn few_colours(pixels: &[u8]) -> bool {
         seen.insert([pixel[0], pixel[1], pixel[2]]);
         seen.len() <= FEW_COLOURS
     })
+}
+
+// Text is thin: nearly every pixel that is not background has a different one beside it. A simple
+// 3D model may have as few colours, but it fills whole areas with them, and then h264 shows it just
+// as well with a fraction of the data.
+fn is_text(pixels: &[u8], w: usize) -> bool {
+    let h = pixels.len() / (w * 4);
+    let mut colours: HashMap<&[u8], usize> = HashMap::new();
+    let (mut count, mut edges) = (0, 0);
+    for row in pixels.chunks_exact(w * 4).skip(h / ROWS / 2).step_by((h / ROWS).max(1)) {
+        let mut previous = &row[..3];
+        for pixel in row.chunks_exact(4).map(|pixel| &pixel[..3]) {
+            *colours.entry(pixel).or_default() += 1;
+            count += 1;
+            edges += (pixel != previous) as usize;
+            previous = pixel;
+        }
+    }
+    let background = colours.into_values().max().unwrap_or(0);
+    edges * 2 >= count - background
 }
 
 fn new_jpeg() -> Result<Compressor> {
@@ -138,6 +230,18 @@ mod tests {
     fn text_has_few_colours_and_a_photo_has_many() {
         assert!(few_colours(&picture(640, 480, 200)));
         assert!(!few_colours(&picture(640, 480, 60_000)));
+    }
+
+    #[test]
+    fn text_is_thin_and_a_drawing_is_not() {
+        let paint = |inked: fn(usize, usize) -> bool| -> Vec<u8> {
+            (0..400 * 300).flat_map(|i| if inked(i % 400, i / 400) { [0; 4] } else { [255; 4] }).collect()
+        };
+        // strokes of two pixels, and a solid square
+        assert!(is_text(&paint(|x, y| x % 10 < 2 && y % 20 < 15), 400));
+        assert!(!is_text(&paint(|x, y| (100..300).contains(&x) && (50..250).contains(&y)), 400));
+        // a blank page
+        assert!(is_text(&paint(|_, _| false), 400));
     }
 
     #[test]

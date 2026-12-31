@@ -7,7 +7,10 @@ mod key;
 mod peer;
 mod server;
 mod session;
+mod video;
 mod window;
+
+use std::path::Path;
 
 use log::{LevelFilter, Log, Metadata, Record, error};
 
@@ -18,6 +21,7 @@ const USAGE: &str = "usage:
   xpra-server _proxy [DISPLAY]
 
 `start` runs until COMMAND exits, and exits with its status.
+Without --xvfb it uses the Xvfb beside xpra-server, or else the one on $PATH.
 Connect to it with: xpra --remote-xpra=PATH/TO/xpra-server ssh://HOST/DISPLAY
 Set XPRA_DEBUG=1 for a detailed log.";
 
@@ -38,7 +42,7 @@ impl Log for Logger {
 
 #[derive(Debug, PartialEq)]
 enum Action {
-    Start { display: u32, xvfb: String, command: Vec<String> },
+    Start { display: u32, xvfb: Option<String>, command: Vec<String> },
     Proxy { display: Option<u32> },
 }
 
@@ -57,13 +61,13 @@ fn parse(args: &[String]) -> Option<Action> {
         "start" => {
             let display = parse_display(rest.first()?)?;
             rest = &rest[1..];
-            let mut xvfb = "Xvfb".to_string();
+            let mut xvfb = None;
             while let Some(option) = rest.first().filter(|arg| arg.starts_with("--")) {
                 rest = &rest[1..];
                 if option == "--" {
                     break;
                 }
-                xvfb = option.strip_prefix("--xvfb=")?.to_string();
+                xvfb = Some(option.strip_prefix("--xvfb=")?.to_string());
             }
             let command = rest.to_vec();
             (!command.is_empty()).then_some(Action::Start { display, xvfb, command })
@@ -72,13 +76,22 @@ fn parse(args: &[String]) -> Option<Action> {
     }
 }
 
+// The one shipped in the same directory, or else whichever is on the PATH.
+fn find_xvfb(program: &Path) -> String {
+    let beside = program.with_file_name("Xvfb");
+    if beside.is_file() { beside.display().to_string() } else { "Xvfb".into() }
+}
+
 fn main() {
     let debug = std::env::var_os("XPRA_DEBUG").is_some();
     log::set_max_level(if debug { LevelFilter::Debug } else { LevelFilter::Info });
     let _ = log::set_logger(&Logger);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match parse(&args) {
-        Some(Action::Start { display, xvfb, command }) => server::run(display, &xvfb, &command),
+        Some(Action::Start { display, xvfb, command }) => {
+            let xvfb = xvfb.unwrap_or_else(|| find_xvfb(&std::env::current_exe().unwrap_or_default()));
+            server::run(display, &xvfb, &command)
+        }
         Some(Action::Proxy { display }) => session::proxy(display).map(|()| 0),
         None => {
             eprintln!("{USAGE}");
@@ -93,7 +106,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, parse};
+    use super::{Action, find_xvfb, parse};
 
     fn args(line: &str) -> Option<Action> {
         parse(&line.split_whitespace().map(String::from).collect::<Vec<_>>())
@@ -103,14 +116,26 @@ mod tests {
     fn start_takes_a_display_and_a_command() {
         let command = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
         assert_eq!(args("start :7 xterm -e vim"), Some(Action::Start {
-            display: 7, xvfb: "Xvfb".into(), command: command(&["xterm", "-e", "vim"]),
+            display: 7, xvfb: None, command: command(&["xterm", "-e", "vim"]),
         }));
         assert_eq!(args("start :7 --xvfb=/opt/Xvfb -- xterm"), Some(Action::Start {
-            display: 7, xvfb: "/opt/Xvfb".into(), command: command(&["xterm"]),
+            display: 7, xvfb: Some("/opt/Xvfb".into()), command: command(&["xterm"]),
         }));
         assert_eq!(args("start :7"), None);
         assert_eq!(args("start xterm"), None);
         assert_eq!(args("start :7 --unknown xterm"), None);
+    }
+
+    #[test]
+    fn the_xvfb_beside_the_program_comes_first() {
+        let dir = std::env::temp_dir().join(format!("xpra-server-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let program = dir.join("xpra-server");
+        assert_eq!(find_xvfb(&program), "Xvfb");
+        std::fs::write(dir.join("Xvfb"), "").unwrap();
+        let found = find_xvfb(&program);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, dir.join("Xvfb").display().to_string());
     }
 
     #[test]

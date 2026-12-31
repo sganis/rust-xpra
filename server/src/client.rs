@@ -42,6 +42,16 @@ fn desktop_origin(hello: &Yaml) -> (i32, i32) {
     corners.reduce(|a, b| (a.0.min(b.0), a.1.min(b.1))).unwrap_or((0, 0))
 }
 
+// h264 in the only layout we produce, 4:2:0.
+fn decodes_video(hello: &Yaml) -> bool {
+    let Some(encoding) = yaml_hash(hello, "encoding") else {
+        return false;
+    };
+    let layouts = yaml_hash(encoding, "full_csc_modes").map(|modes| yaml_hash_strings(modes, "h264"));
+    yaml_hash_strings(encoding, "options").iter().any(|name| name == "h264")
+        && layouts.is_some_and(|layouts| layouts.iter().any(|layout| layout == "YUV420P"))
+}
+
 fn clamp(value: i32) -> i16 {
     value.clamp(i16::MIN as i32, i16::MAX as i32) as i16
 }
@@ -126,6 +136,7 @@ impl Server {
             self.keyboard.release_all()?;
         }
         self.origin = desktop_origin(hello);
+        self.video = decodes_video(hello);
         self.send(json!(["hello", {
             "version": env!("CARGO_PKG_VERSION"), "protocol-version": [8, 0], "ping": PING,
         }]));
@@ -210,6 +221,14 @@ mod tests {
         assert_eq!(desktop_origin(&yaml("{}")), (0, 0));
         let hello = yaml(r#"{"display": {"monitors": {"0": {"geometry": [0, 0, 1920, 1200]}, "1": {"geometry": [-1920, 40, 1920, 1080]}}}}"#);
         assert_eq!(desktop_origin(&hello), (-1920, 0));
+    }
+
+    #[test]
+    fn video_is_for_a_client_that_decodes_it() {
+        assert!(decodes_video(&yaml("{encoding: {options: [jpeg, h264], full_csc_modes: {h264: [YUV420P]}}}")));
+        assert!(!decodes_video(&yaml("{encoding: {options: [jpeg, h264], full_csc_modes: {h264: [YUV444P]}}}")));
+        assert!(!decodes_video(&yaml("{encoding: {options: [jpeg, webp]}}")));
+        assert!(!decodes_video(&yaml("{}")));
     }
 
     #[test]

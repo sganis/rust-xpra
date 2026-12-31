@@ -13,6 +13,10 @@ libc = "0.2"
 x11rb = { version = "0.13", features = ["composite", "damage", "shm", "xfixes", "xtest"] }
 turbojpeg = { version = "1.3.2", default-features = false, features = ["cmake", "pkg-config", "require-simd"] }
 libwebp-sys = "0.14"
+# h264, compiled from the source the crate carries. Needs nasm, or it is several times slower.
+openh264-sys2 = "0.9"
+# the colour conversion h264 needs
+yuv = "0.8"
 
 [profile.release]
 strip = true
