@@ -122,6 +122,9 @@ impl Session {
             .env("XAUTHORITY", self.dir.join("Xauthority"))
             // or else it follows from the height of the display, which makes for a huge pointer
             .env("XCURSOR_SIZE", "24")
+            // Java waits for a window manager to put its windows into others, and gets the place of
+            // everything in them wrong when none does
+            .env("_JAVA_AWT_WM_NONREPARENTING", "1")
             // Qt 5 would round 150% up to 200%
             .env("QT_SCALE_FACTOR_ROUNDING_POLICY", "PassThrough");
         // Java does not look at the resources, and knows whole numbers only

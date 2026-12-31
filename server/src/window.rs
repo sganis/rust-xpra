@@ -10,10 +10,11 @@ use x11rb::protocol::damage::{ConnectionExt as _, ReportLevel};
 use x11rb::protocol::composite::ConnectionExt as _;
 use x11rb::protocol::shm::ConnectionExt as _;
 use x11rb::protocol::xfixes::ConnectionExt as _;
-use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, ImageFormat, Rectangle};
+use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, ImageFormat, Rectangle};
 use x11rb::rust_connection::{ReplyOrIdError, RustConnection};
 
 use crate::Result;
+use crate::server::Atoms;
 
 // up to this many pixels, lossless is always the quicker and the smaller choice
 pub const SMALL: u32 = 256 * 256;
@@ -141,6 +142,8 @@ pub struct Window {
     pub id: u32,
     // a menu or a tooltip, which the application puts where it wants without asking us
     pub popup: bool,
+    // the window a dialog belongs to
+    pub owner: Option<u32>,
     pub x: i16,
     pub y: i16,
     pub w: u16,
@@ -170,13 +173,15 @@ pub struct Window {
 impl Window {
     pub fn new(x: &RustConnection, id: u32, popup: bool) -> XResult<Window> {
         let geometry = x.get_geometry(id)?.reply()?;
+        let owner = x.get_property(false, id, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, 0, 1)?.reply()?;
+        let owner = owner.value32().and_then(|mut ids| ids.next());
         let (damage, region, pixmap) = (x.generate_id()?, x.generate_id()?, x.generate_id()?);
         x.composite_name_window_pixmap(id, pixmap)?.check()?;
         x.damage_create(damage, id, ReportLevel::NON_EMPTY)?;
         x.xfixes_create_region(region, &[])?;
         let (w, h) = (geometry.width, geometry.height);
         Ok(Window {
-            id, popup, x: geometry.x, y: geometry.y, w, h, damage, region, pixmap, slots: Vec::new(),
+            id, popup, owner, x: geometry.x, y: geometry.y, w, h, damage, region, pixmap, slots: Vec::new(),
             dirty: false, full: true, lossy: false, last: Instant::now(), frames: VecDeque::new(),
             moves: VecDeque::new(), video: None,
             // the count starts at 1, since 0 means that we do not keep one
@@ -306,17 +311,28 @@ fn areas(changed: &[Rectangle], w: u16, h: u16) -> Vec<Rect> {
     vec![bounds]
 }
 
+// A window and what belongs to it, however indirectly, in the order they are `stacked`.
+pub fn family(stacked: &[u32], wid: u32, owner: impl Fn(u32) -> Option<u32>) -> Vec<u32> {
+    // an application could have two windows own each other: there is an end to it either way
+    let belongs = |id| std::iter::successors(Some(id), |id| owner(*id)).take(stacked.len()).any(|id| id == wid);
+    stacked.iter().copied().filter(|id| belongs(*id)).collect()
+}
+
 // What the client needs to know of a window to show it.
-pub fn metadata(x: &RustConnection, w: &Window, net_wm_name: Atom, utf8: Atom) -> XResult<Value> {
+pub fn metadata(x: &RustConnection, w: &Window, atoms: &Atoms) -> XResult<Value> {
     let id = w.id;
     let mut metadata = Map::new();
-    metadata.insert("title".into(), title(x, id, net_wm_name, utf8)?.into());
+    metadata.insert("title".into(), title(x, id, atoms)?.into());
     if w.popup {
         metadata.insert("override-redirect".into(), true.into());
     }
-    let owner = x.get_property(false, id, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, 0, 1)?.reply()?;
-    if let Some(owner) = owner.value32().and_then(|mut ids| ids.next()) {
+    if let Some(owner) = w.owner {
         metadata.insert("transient-for".into(), owner.into());
+    }
+    // a dialog that has to be answered before its owner can be used again
+    let state = x.get_property(false, id, atoms._NET_WM_STATE, AtomEnum::ATOM, 0, 64)?.reply()?;
+    if state.value32().is_some_and(|mut states| states.any(|state| state == atoms._NET_WM_STATE_MODAL)) {
+        metadata.insert("modal".into(), true.into());
     }
     if let Some(class) = WmClass::get(x, id)?.reply_unchecked()? {
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
@@ -335,8 +351,8 @@ pub fn metadata(x: &RustConnection, w: &Window, net_wm_name: Atom, utf8: Atom) -
     Ok(metadata.into())
 }
 
-pub fn title(x: &RustConnection, id: u32, net_wm_name: Atom, utf8: Atom) -> XResult<String> {
-    let modern = x.get_property(false, id, net_wm_name, utf8, 0, 1024)?.reply()?;
+pub fn title(x: &RustConnection, id: u32, atoms: &Atoms) -> XResult<String> {
+    let modern = x.get_property(false, id, atoms._NET_WM_NAME, atoms.UTF8_STRING, 0, 1024)?.reply()?;
     if !modern.value.is_empty() {
         return Ok(String::from_utf8_lossy(&modern.value).into_owned());
     }
@@ -396,6 +412,15 @@ mod tests {
         assert_eq!(at(200, &[rect(50, 100, 600, 400)], Some(scene[0])), Some(rect(50, 100, 650, 400)));
         // too long ago to be the same movement
         assert_eq!(at(9000, &scene, Some(scene[0])), None);
+    }
+
+    #[test]
+    fn dialogs_come_along_with_the_window_they_belong_to() {
+        // 2 belongs to 1 and 3 to 2, 4 to nobody, and 5 and 6 to each other
+        let owner = |id| [None, Some(1), Some(2), None, Some(6), Some(5)][id as usize - 1];
+        assert_eq!(family(&[3, 4, 1, 5, 2, 6], 1, owner), [3, 1, 2]);
+        assert_eq!(family(&[1, 2, 3, 4], 2, owner), [2, 3]);
+        assert_eq!(family(&[1, 2, 3, 4, 5, 6], 4, owner), [4]);
     }
 
     #[test]

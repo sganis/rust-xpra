@@ -4,6 +4,7 @@ use std::os::unix::net::UnixStream;
 
 use log::{debug, info, warn};
 use serde_json::json;
+use x11rb::properties::WmHints;
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::xtest::ConnectionExt as _;
 use xpra::net::packet::{Packet, yaml_hash, yaml_hash_strings, yaml_i32, yaml_u32, yaml_u64};
@@ -12,6 +13,7 @@ use yaml_rust2::Yaml;
 use crate::Result;
 use crate::peer::Peer;
 use crate::server::{Server, survive};
+use crate::window::family;
 
 // how often the client asks whether we are still there, in seconds
 const PING: u32 = 5;
@@ -185,8 +187,18 @@ impl Server {
             if window.popup {
                 return Ok(());
             }
-            self.x.configure_window(wid, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
-            self.x.set_input_focus(InputFocus::PARENT, wid, x11rb::CURRENT_TIME)?;
+            // its dialogs stay above it, as they do on the client's screen, and the menus above all
+            let stacked = self.x.query_tree(self.root)?.reply()?.children;
+            let popups = stacked.iter().copied().filter(|id| self.windows.get(id).is_some_and(|window| window.popup));
+            for id in family(&stacked, wid, |id| self.windows.get(&id)?.owner).into_iter().chain(popups) {
+                self.x.configure_window(id, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
+            }
+            // the application says which of the two ways it wants: to be given it, to be told, or both
+            let hints = WmHints::get(&*self.x, wid)?.reply_unchecked()?;
+            if hints.and_then(|hints| hints.input) != Some(false) {
+                self.x.set_input_focus(InputFocus::PARENT, wid, x11rb::CURRENT_TIME)?;
+            }
+            self.ask(wid, self.atoms.WM_TAKE_FOCUS)?;
         } else {
             self.keyboard.release_all()?;
             self.x.set_input_focus(InputFocus::NONE, x11rb::NONE, x11rb::CURRENT_TIME)?;
@@ -218,15 +230,22 @@ impl Server {
         if !self.windows.contains_key(&wid) {
             return Ok(());
         }
-        let (protocols, delete) = (self.atoms.WM_PROTOCOLS, self.atoms.WM_DELETE_WINDOW);
-        let supported = self.x.get_property(false, wid, protocols, AtomEnum::ATOM, 0, 64)?.reply()?;
-        if supported.value32().is_some_and(|mut atoms| atoms.any(|atom| atom == delete)) {
-            let message = ClientMessageEvent::new(32, wid, protocols, [delete, x11rb::CURRENT_TIME, 0, 0, 0]);
-            self.x.send_event(false, wid, EventMask::NO_EVENT, message)?;
-        } else {
+        if !self.ask(wid, self.atoms.WM_DELETE_WINDOW)? {
             self.x.kill_client(wid)?;
         }
         Ok(())
+    }
+
+    // Send the window this message, if it is one it understands.
+    fn ask(&self, wid: u32, what: Atom) -> Result<bool> {
+        let protocols = self.atoms.WM_PROTOCOLS;
+        let supported = self.x.get_property(false, wid, protocols, AtomEnum::ATOM, 0, 64)?.reply()?;
+        let supported = supported.value32().is_some_and(|mut atoms| atoms.any(|atom| atom == what));
+        if supported {
+            let message = ClientMessageEvent::new(32, wid, protocols, [what, x11rb::CURRENT_TIME, 0, 0, 0]);
+            self.x.send_event(false, wid, EventMask::NO_EVENT, message)?;
+        }
+        Ok(supported)
     }
 }
 

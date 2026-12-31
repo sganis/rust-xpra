@@ -49,10 +49,15 @@ pub enum Msg {
 
 x11rb::atom_manager! {
     pub Atoms: AtomsCookie {
+        _NET_FRAME_EXTENTS,
+        _NET_REQUEST_FRAME_EXTENTS,
         _NET_WM_NAME,
+        _NET_WM_STATE,
+        _NET_WM_STATE_MODAL,
         UTF8_STRING,
         WM_DELETE_WINDOW,
         WM_PROTOCOLS,
+        WM_TAKE_FOCUS,
     }
 }
 
@@ -267,6 +272,8 @@ impl Server {
                 }
             }
             Event::MapRequest(e) => self.map(e.window)?,
+            // asked before the window is mapped, to work out its size
+            Event::ClientMessage(e) if e.type_ == self.atoms._NET_REQUEST_FRAME_EXTENTS => self.set_frame(e.window)?,
             // a popup, which is mapped without asking us first
             Event::MapNotify(e) if e.override_redirect => self.show(e.window, true)?,
             Event::UnmapNotify(UnmapNotifyEvent { window, .. })
@@ -289,7 +296,7 @@ impl Server {
             Event::PropertyNotify(e) => {
                 let named = e.atom == self.atoms._NET_WM_NAME || e.atom == u32::from(AtomEnum::WM_NAME);
                 if named && self.windows.contains_key(&e.window) {
-                    let title = title(&self.x, e.window, self.atoms._NET_WM_NAME, self.atoms.UTF8_STRING)?;
+                    let title = title(&self.x, e.window, &self.atoms)?;
                     self.send(json!(["window-metadata", e.window, { "title": title }]));
                 }
             }
@@ -304,8 +311,15 @@ impl Server {
     fn map(&mut self, id: u32) -> Result<()> {
         self.x.configure_window(id, &ConfigureWindowAux::new().border_width(0))?;
         self.x.change_window_attributes(id, &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE))?;
+        self.set_frame(id)?;
         self.x.map_window(id)?;
         self.show(id, false)
+    }
+
+    // The frame around a window is the client's, and takes no room here.
+    fn set_frame(&self, id: u32) -> Result<()> {
+        self.x.change_property32(PropMode::REPLACE, id, self.atoms._NET_FRAME_EXTENTS, AtomEnum::CARDINAL, &[0; 4])?;
+        Ok(())
     }
 
     fn show(&mut self, id: u32, popup: bool) -> Result<()> {
@@ -321,7 +335,7 @@ impl Server {
 
     pub fn announce(&self, w: &Window) -> Result<()> {
         if self.client.is_some() {
-            let metadata = metadata(&self.x, w, self.atoms._NET_WM_NAME, self.atoms.UTF8_STRING)?;
+            let metadata = metadata(&self.x, w, &self.atoms)?;
             self.send(json!(["window-create", w.id, w.x, w.y, w.w, w.h, metadata, {}]));
         }
         Ok(())
