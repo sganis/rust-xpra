@@ -118,6 +118,8 @@ impl Session {
         Command::new(&command[0]).args(&command[1..])
             .env("DISPLAY", format!(":{}", self.display))
             .env("XAUTHORITY", self.dir.join("Xauthority"))
+            // or else it follows from the height of the display, which makes for a huge pointer
+            .env("XCURSOR_SIZE", "24")
             .spawn()
             .map_err(|e| format!("cannot run {}: {e}", command[0]).into())
     }

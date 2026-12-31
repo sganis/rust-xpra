@@ -1,16 +1,18 @@
 // server/src/cursor.rs
 // The pointer's shape, as the png image that is the only cursor encoding the client takes.
 use serde_json::json;
-use x11rb::protocol::xfixes::GetCursorImageReply;
+use x11rb::protocol::xfixes::GetCursorImageAndNameReply;
 
 use crate::peer::encode;
 
 // ["cursor-data", encoding, w, h, xhot, yhot, serial, pixels, name]
-pub fn cursor_packet(cursor: &GetCursorImageReply) -> Vec<u8> {
+pub fn cursor_packet(cursor: &GetCursorImageAndNameReply) -> Vec<u8> {
     let (w, h) = (cursor.width as u32, cursor.height as u32);
     let image = png(w, h, &straight_rgba(&cursor.cursor_image));
+    // for the client to show its own pointer of that shape, if it has one
+    let name = String::from_utf8_lossy(&cursor.name);
     let packet = json!([
-        "cursor-data", "png", w, h, cursor.xhot, cursor.yhot, cursor.cursor_serial, "", "",
+        "cursor-data", "png", w, h, cursor.xhot, cursor.yhot, cursor.cursor_serial, "", name,
     ]);
     encode(&packet, Some((7, &image)))
 }

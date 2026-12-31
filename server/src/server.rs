@@ -316,7 +316,7 @@ impl Server {
 
     pub fn send_cursor(&self) -> Result<()> {
         if let Some(client) = &self.client {
-            let cursor = self.x.xfixes_get_cursor_image()?.reply()?;
+            let cursor = self.x.xfixes_get_cursor_image_and_name()?.reply()?;
             let _ = client.out.send(cursor_packet(&cursor));
         }
         Ok(())
