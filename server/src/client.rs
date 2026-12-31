@@ -146,8 +146,11 @@ impl Server {
             window.frames.clear();
             (window.full, window.lossy, window.seen) = (true, false, (window.w, window.h));
         }
-        for window in self.windows.values() {
-            survive(self.announce(window));
+        // from the bottom up, so that a menu comes after the window it belongs to, and above it
+        for id in self.x.query_tree(self.root)?.reply()?.children {
+            if let Some(window) = self.windows.get(&id) {
+                survive(self.announce(window));
+            }
         }
         self.send_cursor()
     }
@@ -161,7 +164,10 @@ impl Server {
     }
 
     fn focus(&mut self, wid: u32) -> Result<()> {
-        if self.windows.contains_key(&wid) {
+        if let Some(window) = self.windows.get(&wid) {
+            if window.popup {
+                return Ok(());
+            }
             self.x.configure_window(wid, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
             self.x.set_input_focus(InputFocus::PARENT, wid, x11rb::CURRENT_TIME)?;
         } else {
@@ -182,7 +188,7 @@ impl Server {
             window.seen = size;
             window.full = true;
         }
-        if !stale {
+        if !stale && !window.popup {
             self.x.configure_window(wid, &ConfigureWindowAux::new()
                 .x(clamp(x - self.origin.0) as i32).y(clamp(y - self.origin.1) as i32)
                 .width(size.0 as u32).height(size.1 as u32))?;

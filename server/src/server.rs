@@ -238,6 +238,8 @@ impl Server {
                 }
             }
             Event::MapRequest(e) => self.map(e.window)?,
+            // a popup, which is mapped without asking us first
+            Event::MapNotify(e) if e.override_redirect => self.show(e.window, true)?,
             Event::UnmapNotify(UnmapNotifyEvent { window, .. })
             | Event::DestroyNotify(DestroyNotifyEvent { window, .. }) => {
                 if let Some(window) = self.windows.remove(&window) {
@@ -249,9 +251,9 @@ impl Server {
             Event::ConfigureRequest(e) => self.configure_request(&e)?,
             Event::ConfigureNotify(e) => {
                 if let Some(window) = self.windows.get_mut(&e.window) {
-                    (window.x, window.y) = (e.x, e.y);
-                    if (window.w, window.h) != (e.width, e.height) {
-                        window.resized(&self.x)?;
+                    let (moved, resized) = window.place(&self.x, e.x, e.y, e.width, e.height)?;
+                    if window.popup {
+                        self.tell_place(e.window, moved, resized);
                     }
                 }
             }
@@ -274,7 +276,15 @@ impl Server {
         self.x.configure_window(id, &ConfigureWindowAux::new().border_width(0))?;
         self.x.change_window_attributes(id, &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE))?;
         self.x.map_window(id)?;
-        let window = Window::new(&self.x, id)?;
+        self.show(id, false)
+    }
+
+    fn show(&mut self, id: u32, popup: bool) -> Result<()> {
+        // an application may ask twice before it learns of the first time
+        if self.windows.contains_key(&id) {
+            return Ok(());
+        }
+        let window = Window::new(&self.x, id, popup)?;
         self.announce(&window)?;
         self.windows.insert(id, window);
         Ok(())
@@ -282,7 +292,7 @@ impl Server {
 
     pub fn announce(&self, w: &Window) -> Result<()> {
         if self.client.is_some() {
-            let metadata = metadata(&self.x, w.id, self.atoms._NET_WM_NAME, self.atoms.UTF8_STRING)?;
+            let metadata = metadata(&self.x, w, self.atoms._NET_WM_NAME, self.atoms.UTF8_STRING)?;
             self.send(json!(["window-create", w.id, w.x, w.y, w.w, w.h, metadata, {}]));
         }
         Ok(())
@@ -296,22 +306,22 @@ impl Server {
         };
         // asked for rather than worked out, since an earlier request may not have been reported yet
         let now = self.x.get_geometry(e.window)?.reply()?;
-        let moved = (window.x, window.y) != (now.x, now.y);
-        let resized = (window.w, window.h) != (now.width, now.height);
-        (window.x, window.y) = (now.x, now.y);
-        if resized {
-            window.resized(&self.x)?;
-        }
-        if !moved && !resized {
-            return Ok(());
-        }
-        window.resizes += 1;
-        let (wid, counter) = (window.id, window.resizes);
-        self.send(match moved {
-            false => json!(["window-resized", wid, now.width, now.height, counter]),
-            true => json!(["window-move-resize", wid, now.x, now.y, now.width, now.height, counter]),
-        });
+        let (moved, resized) = window.place(&self.x, now.x, now.y, now.width, now.height)?;
+        self.tell_place(e.window, moved, resized);
         Ok(())
+    }
+
+    // Have the client follow what the application did to its window.
+    fn tell_place(&mut self, wid: u32, moved: bool, resized: bool) {
+        let Some(w) = self.windows.get_mut(&wid).filter(|_| moved || resized) else {
+            return;
+        };
+        w.resizes += 1;
+        let packet = match moved {
+            false => json!(["window-resized", wid, w.w, w.h, w.resizes]),
+            true => json!(["window-move-resize", wid, w.x, w.y, w.w, w.h, w.resizes]),
+        };
+        self.send(packet);
     }
 
     pub fn send_cursor(&self) -> Result<()> {

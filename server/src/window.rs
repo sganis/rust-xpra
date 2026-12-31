@@ -139,6 +139,8 @@ pub struct Capture {
 
 pub struct Window {
     pub id: u32,
+    // a menu or a tooltip, which the application puts where it wants without asking us
+    pub popup: bool,
     pub x: i16,
     pub y: i16,
     pub w: u16,
@@ -166,7 +168,7 @@ pub struct Window {
 }
 
 impl Window {
-    pub fn new(x: &RustConnection, id: u32) -> XResult<Window> {
+    pub fn new(x: &RustConnection, id: u32, popup: bool) -> XResult<Window> {
         let geometry = x.get_geometry(id)?.reply()?;
         let (damage, region, pixmap) = (x.generate_id()?, x.generate_id()?, x.generate_id()?);
         x.composite_name_window_pixmap(id, pixmap)?.check()?;
@@ -174,7 +176,7 @@ impl Window {
         x.xfixes_create_region(region, &[])?;
         let (w, h) = (geometry.width, geometry.height);
         Ok(Window {
-            id, x: geometry.x, y: geometry.y, w, h, damage, region, pixmap, slots: Vec::new(),
+            id, popup, x: geometry.x, y: geometry.y, w, h, damage, region, pixmap, slots: Vec::new(),
             dirty: false, full: true, lossy: false, last: Instant::now(), frames: VecDeque::new(),
             moves: VecDeque::new(), video: None,
             // the count starts at 1, since 0 means that we do not keep one
@@ -182,8 +184,18 @@ impl Window {
         })
     }
 
+    // Where the window is now, and whether that is another place and another size than before.
+    pub fn place(&mut self, x: &RustConnection, left: i16, top: i16, w: u16, h: u16) -> XResult<(bool, bool)> {
+        let changed = ((self.x, self.y) != (left, top), (self.w, self.h) != (w, h));
+        (self.x, self.y) = (left, top);
+        if changed.1 {
+            self.resized(x)?;
+        }
+        Ok(changed)
+    }
+
     // The storage is replaced when the size changes, so get hold of the new one.
-    pub fn resized(&mut self, x: &RustConnection) -> XResult<()> {
+    fn resized(&mut self, x: &RustConnection) -> XResult<()> {
         x.free_pixmap(self.pixmap)?;
         self.pixmap = x.generate_id()?;
         x.composite_name_window_pixmap(self.id, self.pixmap)?;
@@ -295,9 +307,17 @@ fn areas(changed: &[Rectangle], w: u16, h: u16) -> Vec<Rect> {
 }
 
 // What the client needs to know of a window to show it.
-pub fn metadata(x: &RustConnection, id: u32, net_wm_name: Atom, utf8: Atom) -> XResult<Value> {
+pub fn metadata(x: &RustConnection, w: &Window, net_wm_name: Atom, utf8: Atom) -> XResult<Value> {
+    let id = w.id;
     let mut metadata = Map::new();
     metadata.insert("title".into(), title(x, id, net_wm_name, utf8)?.into());
+    if w.popup {
+        metadata.insert("override-redirect".into(), true.into());
+    }
+    let owner = x.get_property(false, id, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, 0, 1)?.reply()?;
+    if let Some(owner) = owner.value32().and_then(|mut ids| ids.next()) {
+        metadata.insert("transient-for".into(), owner.into());
+    }
     if let Some(class) = WmClass::get(x, id)?.reply_unchecked()? {
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
         metadata.insert("class-instance".into(), json!([text(class.instance()), text(class.class())]));
