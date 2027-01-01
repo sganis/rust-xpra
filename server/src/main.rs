@@ -4,6 +4,7 @@ mod client;
 mod clipboard;
 mod cursor;
 mod encode;
+mod icon;
 mod key;
 mod peer;
 mod screen;

@@ -63,8 +63,8 @@ fn adler32(data: &[u8]) -> u32 {
     b << 16 | a
 }
 
-// An uncompressed png: a cursor is a few kilobytes and rarely changes, not worth a dependency.
-fn png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+// An uncompressed png: a cursor or an icon is a few kilobytes and rarely changes, not worth a dependency.
+pub fn png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
     let mut raw = Vec::with_capacity(rgba.len() + h as usize);
     for row in rgba.chunks(w.max(1) as usize * 4) {
         raw.push(0);    // no filter

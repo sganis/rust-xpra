@@ -62,6 +62,7 @@ x11rb::atom_manager! {
         _NET_REQUEST_FRAME_EXTENTS,
         _NET_SUPPORTED,
         _NET_SUPPORTING_WM_CHECK,
+        _NET_WM_ICON,
         _NET_WM_MOVERESIZE,
         _NET_WM_NAME,
         _NET_WM_STATE,
@@ -330,6 +331,9 @@ impl Server {
                     let title = title(&self.x, e.window, &self.atoms)?;
                     self.send(json!(["window-metadata", e.window, { "title": title }]));
                 }
+                if e.atom == self.atoms._NET_WM_ICON && self.windows.contains_key(&e.window) {
+                    self.send_icon(e.window)?;
+                }
             }
             Event::XfixesCursorNotify(_) => self.send_cursor()?,
             Event::XfixesSelectionNotify(e) => self.owner_changed(e.owner),
@@ -369,6 +373,9 @@ impl Server {
         if self.client.is_some() {
             let metadata = metadata(&self.x, w, &self.atoms)?;
             self.send(json!(["window-create", w.id, w.x, w.y, w.w, w.h, metadata, {}]));
+            if !w.popup {
+                self.send_icon(w.id)?;
+            }
         }
         Ok(())
     }
