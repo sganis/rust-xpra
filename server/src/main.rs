@@ -9,6 +9,7 @@ mod server;
 mod session;
 mod video;
 mod window;
+mod wm;
 
 use std::path::Path;
 

@@ -131,6 +131,10 @@ impl Server {
             }
             ("window-configure", 3..) => {
                 let config = &fields[2];
+                let maximized = yaml_hash(config, "state").and_then(|state| yaml_hash(state, "maximized")?.as_bool());
+                if let Some(maximized) = maximized.filter(|_| self.windows.contains_key(&wid(1))) {
+                    self.set_maximized(wid(1), maximized)?;
+                }
                 let stale = self.windows.get(&wid(1)).is_some_and(|window| is_stale(config, window.resizes));
                 if let [x, y, w, h] = integers(yaml_hash(config, "geometry"))[..] {
                     self.place(wid(1), [x, y, w, h], stale)?;

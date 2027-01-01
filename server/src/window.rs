@@ -15,6 +15,7 @@ use x11rb::rust_connection::{ReplyOrIdError, RustConnection};
 
 use crate::Result;
 use crate::server::Atoms;
+use crate::wm::{decorations, is_maximized, states};
 
 // up to this many pixels, lossless is always the quicker and the smaller choice
 pub const SMALL: u32 = 256 * 256;
@@ -24,7 +25,7 @@ const MOTION: Duration = Duration::from_secs(2);
 // how long a window has to stay still before a lossy picture of it is replaced by the exact one
 const REFRESH: Duration = Duration::from_millis(150);
 
-type XResult<T> = std::result::Result<T, ReplyOrIdError>;
+pub type XResult<T> = std::result::Result<T, ReplyOrIdError>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
@@ -330,9 +331,15 @@ pub fn metadata(x: &RustConnection, w: &Window, atoms: &Atoms) -> XResult<Value>
         metadata.insert("transient-for".into(), owner.into());
     }
     // a dialog that has to be answered before its owner can be used again
-    let state = x.get_property(false, id, atoms._NET_WM_STATE, AtomEnum::ATOM, 0, 64)?.reply()?;
-    if state.value32().is_some_and(|mut states| states.any(|state| state == atoms._NET_WM_STATE_MODAL)) {
+    let states = states(x, id, atoms)?;
+    if states.contains(&atoms._NET_WM_STATE_MODAL) {
         metadata.insert("modal".into(), true.into());
+    }
+    if is_maximized(&states, atoms) {
+        metadata.insert("maximized".into(), true.into());
+    }
+    if let Some(decorations) = decorations(x, id, atoms)? {
+        metadata.insert("decorations".into(), decorations.into());
     }
     if let Some(class) = WmClass::get(x, id)?.reply_unchecked()? {
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();

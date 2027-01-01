@@ -31,6 +31,7 @@ use crate::key::Keyboard;
 use crate::peer::Peer;
 use crate::session::{Session, resources};
 use crate::window::{Capture, Slot, Window, metadata, title};
+use crate::wm;
 
 // no window is sent more often than this
 const FRAME: Duration = Duration::from_millis(16);
@@ -49,12 +50,19 @@ pub enum Msg {
 
 x11rb::atom_manager! {
     pub Atoms: AtomsCookie {
+        _MOTIF_WM_HINTS,
         _NET_FRAME_EXTENTS,
         _NET_REQUEST_FRAME_EXTENTS,
+        _NET_SUPPORTED,
+        _NET_SUPPORTING_WM_CHECK,
+        _NET_WM_MOVERESIZE,
         _NET_WM_NAME,
         _NET_WM_STATE,
+        _NET_WM_STATE_MAXIMIZED_HORZ,
+        _NET_WM_STATE_MAXIMIZED_VERT,
         _NET_WM_STATE_MODAL,
         UTF8_STRING,
+        WM_CHANGE_STATE,
         WM_DELETE_WINDOW,
         WM_PROTOCOLS,
         WM_TAKE_FOCUS,
@@ -138,6 +146,7 @@ impl Server {
         x.xfixes_select_cursor_input(root, CursorNotifyMask::DISPLAY_CURSOR)?;
         cursor::set_default(&x, root)?;
         let atoms = Atoms::new(&*x)?.reply()?;
+        wm::declare(&x, root, &atoms)?;
         let keyboard = Keyboard::new(x.clone())?;
         let (jobs, queue) = channel();
         let done = inbox.clone();
@@ -272,8 +281,7 @@ impl Server {
                 }
             }
             Event::MapRequest(e) => self.map(e.window)?,
-            // asked before the window is mapped, to work out its size
-            Event::ClientMessage(e) if e.type_ == self.atoms._NET_REQUEST_FRAME_EXTENTS => self.set_frame(e.window)?,
+            Event::ClientMessage(e) => self.message(&e)?,
             // a popup, which is mapped without asking us first
             Event::MapNotify(e) if e.override_redirect => self.show(e.window, true)?,
             Event::UnmapNotify(UnmapNotifyEvent { window, .. })
@@ -314,12 +322,6 @@ impl Server {
         self.set_frame(id)?;
         self.x.map_window(id)?;
         self.show(id, false)
-    }
-
-    // The frame around a window is the client's, and takes no room here.
-    fn set_frame(&self, id: u32) -> Result<()> {
-        self.x.change_property32(PropMode::REPLACE, id, self.atoms._NET_FRAME_EXTENTS, AtomEnum::CARDINAL, &[0; 4])?;
-        Ok(())
     }
 
     fn show(&mut self, id: u32, popup: bool) -> Result<()> {
