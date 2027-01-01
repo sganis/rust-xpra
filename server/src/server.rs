@@ -25,6 +25,7 @@ use x11rb::wrapper::ConnectionExt as _;
 use xpra::net::packet::Packet;
 
 use crate::Result;
+use crate::clipboard::Clipboard;
 use crate::cursor::{self, cursor_packet};
 use crate::encode::{self, Job, Work};
 use crate::key::Keyboard;
@@ -50,6 +51,8 @@ pub enum Msg {
 
 x11rb::atom_manager! {
     pub Atoms: AtomsCookie {
+        CLIPBOARD,
+        INCR,
         _MOTIF_WM_HINTS,
         _NET_FRAME_EXTENTS,
         _NET_REQUEST_FRAME_EXTENTS,
@@ -61,6 +64,8 @@ x11rb::atom_manager! {
         _NET_WM_STATE_MAXIMIZED_HORZ,
         _NET_WM_STATE_MAXIMIZED_VERT,
         _NET_WM_STATE_MODAL,
+        TARGETS,
+        TEXT_UTF8: b"text/plain;charset=utf-8",
         UTF8_STRING,
         WM_CHANGE_STATE,
         WM_DELETE_WINDOW,
@@ -75,6 +80,7 @@ pub struct Server {
     pub atoms: Atoms,
     pub windows: HashMap<u32, Window>,
     pub keyboard: Keyboard,
+    pub clipboard: Clipboard,
     jobs: Sender<Work>,
     pub inbox: Sender<Msg>,
     // the connection that has said hello, and those that have not yet
@@ -148,11 +154,12 @@ impl Server {
         let atoms = Atoms::new(&*x)?.reply()?;
         wm::declare(&x, root, &atoms)?;
         let keyboard = Keyboard::new(x.clone())?;
+        let clipboard = Clipboard::new(&x, root, &atoms)?;
         let (jobs, queue) = channel();
         let done = inbox.clone();
         thread::spawn(move || encode::run(queue, done));
         Ok(Server {
-            x, root, atoms, windows: HashMap::new(), keyboard, jobs, inbox,
+            x, root, atoms, windows: HashMap::new(), keyboard, clipboard, jobs, inbox,
             client: None, waiting: Vec::new(), connections: 0, sequence: 0, origin: (0, 0),
             video: false, command, dpi: 96, session,
         })
@@ -302,6 +309,7 @@ impl Server {
                 }
             }
             Event::PropertyNotify(e) => {
+                self.more(&e)?;
                 let named = e.atom == self.atoms._NET_WM_NAME || e.atom == u32::from(AtomEnum::WM_NAME);
                 if named && self.windows.contains_key(&e.window) {
                     let title = title(&self.x, e.window, &self.atoms)?;
@@ -309,6 +317,9 @@ impl Server {
                 }
             }
             Event::XfixesCursorNotify(_) => self.send_cursor()?,
+            Event::XfixesSelectionNotify(e) => self.owner_changed(e.owner),
+            Event::SelectionNotify(e) => self.answered(&e)?,
+            Event::SelectionRequest(e) => self.hand_out(&e)?,
             Event::MappingNotify(e) if e.request == Mapping::KEYBOARD => self.keyboard.reload()?,
             Event::Error(e) => debug!("{e:?}"),
             _ => {}

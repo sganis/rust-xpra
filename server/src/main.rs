@@ -1,6 +1,7 @@
 // server/src/main.rs
 // A minimal xpra server: it shows the windows of one application, over ssh, and nothing else.
 mod client;
+mod clipboard;
 mod cursor;
 mod encode;
 mod key;

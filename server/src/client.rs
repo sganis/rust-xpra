@@ -11,6 +11,7 @@ use xpra::net::packet::{Packet, yaml_hash, yaml_hash_strings, yaml_i32, yaml_u32
 use yaml_rust2::Yaml;
 
 use crate::Result;
+use crate::clipboard::copied;
 use crate::peer::Peer;
 use crate::server::{Server, survive};
 use crate::window::family;
@@ -141,6 +142,12 @@ impl Server {
                 }
             }
             ("window-close", 2..) => self.close(wid(1))?,
+            ("clipboard-data", 3..) => {
+                if let Some(text) = copied(&fields[2]) {
+                    self.take_clipboard(text)?;
+                }
+            }
+            ("clipboard-request", 3..) => self.ask_owner(packet.get_u64(1))?,
             // the latencies we would report are ones we do not measure
             ("ping", 2..) => self.send(json!(["ping-echo", packet.get_i64(1), 0, 0, 0, -1])),
             ("connection-close", _) => self.gone(id)?,
@@ -161,7 +168,7 @@ impl Server {
         self.video = decodes_video(hello);
         self.send(json!(["hello", {
             "version": env!("CARGO_PKG_VERSION"), "protocol-version": [8, 0], "ping": PING,
-            "display": { "screen-dpi": self.dpi },
+            "display": { "screen-dpi": self.dpi }, "clipboard": { "enabled": true, "selections": ["CLIPBOARD"] },
         }]));
         self.send(json!(["startup-complete"]));
         for window in self.windows.values_mut() {
