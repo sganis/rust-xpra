@@ -47,7 +47,8 @@ pub enum Msg {
     Connected(UnixStream),
     Packet(u64, Packet),
     Gone(u64),
-    Encoded { wid: u32, slot: Slot, lossy: bool },
+    // and for a window that moves, whether that is text, which is not sent as video
+    Encoded { wid: u32, slot: Slot, lossy: bool, text: Option<bool> },
     Exited(i32),
 }
 
@@ -219,7 +220,7 @@ impl Server {
                     Msg::Connected(stream) => self.connected(stream),
                     Msg::Packet(id, packet) => self.packet(id, &packet),
                     Msg::Gone(id) => self.gone(id),
-                    Msg::Encoded { wid, slot, lossy } => self.encoded(wid, slot, lossy),
+                    Msg::Encoded { wid, slot, lossy, text } => self.encoded(wid, slot, lossy, text),
                     Msg::Exited(code) => return Ok(code),
                 };
                 survive(result);
@@ -272,10 +273,11 @@ impl Server {
         Ok(wait)
     }
 
-    fn encoded(&mut self, wid: u32, slot: Slot, lossy: bool) -> Result<()> {
+    fn encoded(&mut self, wid: u32, slot: Slot, lossy: bool, text: Option<bool>) -> Result<()> {
         match self.windows.get_mut(&wid) {
             Some(window) => {
                 window.lossy |= lossy;
+                window.text = text.unwrap_or(window.text);
                 window.give_back(&self.x, slot)
             }
             None => slot.free(&self.x),

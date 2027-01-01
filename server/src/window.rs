@@ -36,6 +36,10 @@ pub struct Rect {
 }
 
 impl Rect {
+    pub fn is_even(&self) -> bool {
+        self.w % 2 == 0 && self.h % 2 == 0
+    }
+
     pub fn size(&self) -> u32 {
         self.w as u32 * self.h as u32
     }
@@ -163,6 +167,8 @@ pub struct Window {
     // when the last large changes were, and the part of the window being sent as video
     moves: VecDeque<Instant>,
     video: Option<Rect>,
+    // whether that part is text, going by its last picture
+    pub text: bool,
     // the last sequence number of each frame the client has not acknowledged yet
     pub frames: VecDeque<u64>,
     // the size the client last reported
@@ -184,7 +190,7 @@ impl Window {
         Ok(Window {
             id, popup, owner, x: geometry.x, y: geometry.y, w, h, damage, region, pixmap, slots: Vec::new(),
             dirty: false, full: true, lossy: false, last: Instant::now(), frames: VecDeque::new(),
-            moves: VecDeque::new(), video: None,
+            moves: VecDeque::new(), video: None, text: false,
             // the count starts at 1, since 0 means that we do not keep one
             seen: (w, h), resizes: 1,
         })
@@ -253,7 +259,7 @@ impl Window {
         // a small change to a window that moves is still sent by itself
         let moving = self.video.is_some() && total(&areas) > SMALL;
         if let (true, Some(region)) = (moving, self.video) {
-            areas = even(region);
+            areas = if self.text { vec![region] } else { even(region) };
         }
         let len = self.w as usize * self.h as usize * 4;
         let slot = loop {

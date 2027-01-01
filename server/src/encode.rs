@@ -53,7 +53,17 @@ struct Encoder {
     videos: HashMap<u32, Video>,
 }
 
+// Keep the several megabytes that every picture takes, for the next one. Or else the allocator may
+// return them to the kernel each time, which then has to clear them again.
+fn keep_memory() {
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 32 << 20);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 64 << 20);
+    }
+}
+
 pub fn run(queue: Receiver<Work>, inbox: Sender<Msg>) {
+    keep_memory();
     let jpeg = match new_jpeg() {
         Ok(jpeg) => jpeg,
         Err(e) => return error!("no jpeg encoder: {e}"),
@@ -96,7 +106,8 @@ pub fn run(queue: Receiver<Work>, inbox: Sender<Msg>) {
             // fails when that client is gone, which the session finds out by itself
             let _ = job.out.send(encode(&packet, Some((7, &data))));
         }
-        if inbox.send(Msg::Encoded { wid: job.wid, slot: job.slot, lossy }).is_err() {
+        let text = job.moving.then_some(!lossy);
+        if inbox.send(Msg::Encoded { wid: job.wid, slot: job.slot, lossy, text }).is_err() {
             return;
         }
     }
@@ -110,7 +121,7 @@ impl Encoder {
             return ("webp", None, webp(pixels, w, h));
         }
         let exact = job.lossless || few_colours(pixels) && (!job.moving || is_text(pixels, w));
-        if job.moving && !exact {
+        if job.moving && !exact && area.is_even() {
             if let Some(stream) = self.stream(job, area) {
                 return ("h264", Some(stream.frames), stream.encode(pixels));
             }
