@@ -17,6 +17,8 @@ use x11rb::connection::Connection;
 use x11rb::protocol::composite::{ConnectionExt as _, Redirect};
 use x11rb::protocol::damage::ConnectionExt as _;
 use x11rb::protocol::Event;
+use x11rb::protocol::randr::ConnectionExt as _;
+use x11rb::protocol::shape::{ConnectionExt as _, SK};
 use x11rb::protocol::shm::ConnectionExt as _;
 use x11rb::protocol::xfixes::{ConnectionExt as _, CursorNotifyMask};
 use x11rb::protocol::xproto::*;
@@ -54,6 +56,7 @@ x11rb::atom_manager! {
         CLIPBOARD,
         INCR,
         _MOTIF_WM_HINTS,
+        _NET_ACTIVE_WINDOW,
         _NET_FRAME_EXTENTS,
         _NET_REQUEST_FRAME_EXTENTS,
         _NET_SUPPORTED,
@@ -61,6 +64,7 @@ x11rb::atom_manager! {
         _NET_WM_MOVERESIZE,
         _NET_WM_NAME,
         _NET_WM_STATE,
+        _NET_WM_STATE_FULLSCREEN,
         _NET_WM_STATE_MAXIMIZED_HORZ,
         _NET_WM_STATE_MAXIMIZED_VERT,
         _NET_WM_STATE_MODAL,
@@ -93,7 +97,7 @@ pub struct Server {
     // whether the client can decode h264
     pub video: bool,
     // what to run once there is a client, and the resolution of the screen it was started for
-    command: Vec<String>,
+    pub command: Vec<String>,
     pub dpi: u32,
     session: Session,
 }
@@ -148,6 +152,7 @@ impl Server {
         x.damage_query_version(1, 1)?.reply()?;
         x.xfixes_query_version(5, 0)?.reply()?;
         x.shm_query_version()?.reply()?;
+        x.randr_query_version(1, 3)?.reply()?;
         x.composite_redirect_subwindows(root, Redirect::MANUAL)?.check()?;
         x.xfixes_select_cursor_input(root, CursorNotifyMask::DISPLAY_CURSOR)?;
         cursor::set_default(&x, root)?;
@@ -165,20 +170,19 @@ impl Server {
         })
     }
 
-    // Start the application, unless it has been already, to draw for a screen of this resolution.
-    pub fn launch(&mut self, dpi: u32) -> Result<()> {
+    // Start the application, unless it has been already.
+    pub fn launch(&mut self) -> Result<()> {
         let command = std::mem::take(&mut self.command);
         if command.is_empty() {
             return Ok(());
         }
-        self.dpi = dpi;
         // left alone at 96, since they would replace those in the user's ~/.Xdefaults
-        if dpi > 96 {
+        if self.dpi > 96 {
             self.x.change_property8(PropMode::REPLACE, self.root, AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING,
-                resources(dpi).as_bytes())?.check()?;
+                resources(self.dpi).as_bytes())?.check()?;
         }
         let inbox = self.inbox.clone();
-        match self.session.spawn(&command, dpi) {
+        match self.session.spawn(&command, self.dpi) {
             Ok(mut child) => {
                 thread::spawn(move || {
                     let code = child.wait().map_or(1, |status| {
@@ -305,7 +309,16 @@ impl Server {
                     let (moved, resized) = window.place(&self.x, e.x, e.y, e.width, e.height)?;
                     if window.popup {
                         self.tell_place(e.window, moved, resized);
+                        if resized {
+                            self.surround(e.window)?;
+                        }
                     }
+                }
+            }
+            Event::ShapeNotify(e) if e.shape_kind == SK::BOUNDING => {
+                self.surround(e.affected_window)?;
+                if let Some(window) = self.windows.get_mut(&e.affected_window) {
+                    window.full = true;
                 }
             }
             Event::PropertyNotify(e) => {
@@ -343,6 +356,10 @@ impl Server {
         let window = Window::new(&self.x, id, popup)?;
         self.announce(&window)?;
         self.windows.insert(id, window);
+        if popup {
+            self.x.shape_select_input(id, true)?;
+            self.surround(id)?;
+        }
         Ok(())
     }
 

@@ -13,8 +13,10 @@ use yaml_rust2::Yaml;
 use crate::Result;
 use crate::clipboard::copied;
 use crate::peer::Peer;
+use crate::screen;
 use crate::server::{Server, survive};
 use crate::window::family;
+use crate::wm::sizes;
 
 // how often the client asks whether we are still there, in seconds
 const PING: u32 = 5;
@@ -26,36 +28,10 @@ fn is_stale(config: &Yaml, resizes: u64) -> bool {
     counter != 0 && counter < resizes
 }
 
-fn integers(value: Option<&Yaml>) -> Vec<i32> {
+pub fn integers(value: Option<&Yaml>) -> Vec<i32> {
     match value {
         Some(Yaml::Array(items)) => items.iter().map(yaml_i32).collect(),
         _ => Vec::new(),
-    }
-}
-
-// The top left corner of the client's monitors taken together.
-fn desktop_origin(hello: &Yaml) -> (i32, i32) {
-    let Some(Yaml::Hash(monitors)) = yaml_hash(hello, "display").and_then(|d| yaml_hash(d, "monitors")) else {
-        return (0, 0);
-    };
-    let corners = monitors.values().filter_map(|monitor| match integers(yaml_hash(monitor, "geometry"))[..] {
-        [x, y, _, _] => Some((x, y)),
-        _ => None,
-    });
-    corners.reduce(|a, b| (a.0.min(b.0), a.1.min(b.1))).unwrap_or((0, 0))
-}
-
-// The resolution of the client's screen. A client that sends it also takes our answer, which is
-// the one the application draws for, and enlarges the windows by what is left only.
-fn screen_dpi(hello: &Yaml) -> u32 {
-    yaml_hash(hello, "display").and_then(|d| yaml_hash(d, "screen-dpi")).map_or(96, yaml_u32).clamp(96, 384)
-}
-
-// The same corner as `desktop_origin`, for a client that enlarges what we send by only `rest`.
-fn scaled_origin(hello: &Yaml, rest: f64) -> (i32, i32) {
-    match integers(yaml_hash(hello, "display").and_then(|d| yaml_hash(d, "unscaled-origin")))[..] {
-        [x, y] => ((x as f64 / rest).round() as i32, (y as f64 / rest).round() as i32),
-        _ => desktop_origin(hello),
     }
 }
 
@@ -132,9 +108,11 @@ impl Server {
             }
             ("window-configure", 3..) => {
                 let config = &fields[2];
-                let maximized = yaml_hash(config, "state").and_then(|state| yaml_hash(state, "maximized")?.as_bool());
-                if let Some(maximized) = maximized.filter(|_| self.windows.contains_key(&wid(1))) {
-                    self.set_maximized(wid(1), maximized)?;
+                for (name, state) in sizes(&self.atoms) {
+                    let on = yaml_hash(config, "state").and_then(|states| yaml_hash(states, name)?.as_bool());
+                    if let Some(on) = on.filter(|_| self.windows.contains_key(&wid(1))) {
+                        self.set_state(wid(1), &state, on)?;
+                    }
                 }
                 let stale = self.windows.get(&wid(1)).is_some_and(|window| is_stale(config, window.resizes));
                 if let [x, y, w, h] = integers(yaml_hash(config, "geometry"))[..] {
@@ -162,9 +140,14 @@ impl Server {
             previous.close("new client");
             self.keyboard.release_all()?;
         }
-        let dpi = screen_dpi(hello);
-        self.launch(dpi)?;
-        self.origin = scaled_origin(hello, (dpi as f64 / self.dpi as f64).max(1.0));
+        if !self.command.is_empty() {
+            self.dpi = screen::dpi(hello);
+        }
+        if let Some([x, y, w, h]) = screen::desktop(hello, self.dpi) {
+            self.origin = (x, y);
+            survive(screen::resize(&self.x, self.root, w, h));
+        }
+        self.launch()?;
         self.video = decodes_video(hello);
         self.send(json!(["hello", {
             "version": env!("CARGO_PKG_VERSION"), "protocol-version": [8, 0], "ping": PING,
@@ -210,9 +193,11 @@ impl Server {
                 self.x.set_input_focus(InputFocus::PARENT, wid, x11rb::CURRENT_TIME)?;
             }
             self.ask(wid, self.atoms.WM_TAKE_FOCUS)?;
+            self.set_active(wid)?;
         } else {
             self.keyboard.release_all()?;
             self.x.set_input_focus(InputFocus::NONE, x11rb::NONE, x11rb::CURRENT_TIME)?;
+            self.set_active(x11rb::NONE)?;
         }
         Ok(())
     }
@@ -267,24 +252,6 @@ mod tests {
 
     fn yaml(source: &str) -> Yaml {
         YamlLoader::load_from_str(source).unwrap().remove(0)
-    }
-
-    #[test]
-    fn the_origin_is_the_corner_of_all_the_monitors() {
-        assert_eq!(desktop_origin(&yaml("{}")), (0, 0));
-        let hello = yaml(r#"{"display": {"monitors": {"0": {"geometry": [0, 0, 1920, 1200]}, "1": {"geometry": [-1920, 40, 1920, 1080]}}}}"#);
-        assert_eq!(desktop_origin(&hello), (-1920, 0));
-    }
-
-    #[test]
-    fn the_application_draws_for_the_resolution_of_the_screen() {
-        assert_eq!(screen_dpi(&yaml("{}")), 96);
-        assert_eq!(screen_dpi(&yaml("{display: {screen-dpi: 144}}")), 144);
-        assert_eq!(screen_dpi(&yaml("{display: {screen-dpi: 5}}")), 96);
-        let hello = yaml(r#"{"display": {"unscaled-origin": [-2561, 0], "monitors": {"0": {"geometry": [-1707, 0, 1707, 960]}}}}"#);
-        assert_eq!(scaled_origin(&hello, 1.0), (-2561, 0));
-        assert_eq!(scaled_origin(&hello, 1.5), (-1707, 0));
-        assert_eq!(scaled_origin(&yaml(r#"{"display": {"monitors": {"0": {"geometry": [-1707, 0, 1707, 960]}}}}"#), 1.0), (-1707, 0));
     }
 
     #[test]

@@ -15,7 +15,7 @@ use x11rb::rust_connection::{ReplyOrIdError, RustConnection};
 
 use crate::Result;
 use crate::server::Atoms;
-use crate::wm::{decorations, is_maximized, states};
+use crate::wm::{decorations, has, sizes, states};
 
 // up to this many pixels, lossless is always the quicker and the smaller choice
 pub const SMALL: u32 = 256 * 256;
@@ -152,7 +152,7 @@ pub struct Window {
     damage: u32,
     region: u32,
     // The window's own storage, which is complete even where the window is off the screen.
-    pixmap: u32,
+    pub pixmap: u32,
     // free ones only: the others are with the encoder
     slots: Vec<Slot>,
     // some of it has changed / all of it has to be sent / the client has a lossy picture of it
@@ -335,8 +335,10 @@ pub fn metadata(x: &RustConnection, w: &Window, atoms: &Atoms) -> XResult<Value>
     if states.contains(&atoms._NET_WM_STATE_MODAL) {
         metadata.insert("modal".into(), true.into());
     }
-    if is_maximized(&states, atoms) {
-        metadata.insert("maximized".into(), true.into());
+    for (name, state) in sizes(atoms) {
+        if has(&states, &state) {
+            metadata.insert(name.into(), true.into());
+        }
     }
     if let Some(decorations) = decorations(x, id, atoms)? {
         metadata.insert("decorations".into(), decorations.into());

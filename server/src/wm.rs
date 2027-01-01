@@ -29,6 +29,7 @@ pub fn declare(x: &RustConnection, root: u32, atoms: &Atoms) -> Result<()> {
         atoms._NET_SUPPORTING_WM_CHECK, atoms._NET_FRAME_EXTENTS, atoms._NET_REQUEST_FRAME_EXTENTS,
         atoms._NET_WM_NAME, atoms._NET_WM_MOVERESIZE, atoms._NET_WM_STATE, atoms._NET_WM_STATE_MODAL,
         atoms._NET_WM_STATE_MAXIMIZED_HORZ, atoms._NET_WM_STATE_MAXIMIZED_VERT,
+        atoms._NET_WM_STATE_FULLSCREEN, atoms._NET_ACTIVE_WINDOW,
     ])?.check()?;
     Ok(())
 }
@@ -39,8 +40,16 @@ pub fn states(x: &RustConnection, id: u32, atoms: &Atoms) -> XResult<Vec<Atom>> 
     Ok(states.value32().map_or_else(Vec::new, Iterator::collect))
 }
 
-pub fn is_maximized(states: &[Atom], atoms: &Atoms) -> bool {
-    [atoms._NET_WM_STATE_MAXIMIZED_HORZ, atoms._NET_WM_STATE_MAXIMIZED_VERT].iter().all(|state| states.contains(state))
+// The states that the client can put a window in, with its name for them.
+pub fn sizes(atoms: &Atoms) -> [(&'static str, Vec<Atom>); 2] {
+    [
+        ("maximized", vec![atoms._NET_WM_STATE_MAXIMIZED_HORZ, atoms._NET_WM_STATE_MAXIMIZED_VERT]),
+        ("fullscreen", vec![atoms._NET_WM_STATE_FULLSCREEN]),
+    ]
+}
+
+pub fn has(states: &[Atom], all: &[Atom]) -> bool {
+    all.iter().all(|state| states.contains(state))
 }
 
 // What kind of frame a window wants, 0 being none, if it says so.
@@ -78,12 +87,17 @@ impl Server {
             self.send(json!(["window-initiate-moveresize", wid, x, y, direction, button, source]));
         } else if e.type_ == atoms.WM_CHANGE_STATE && data[0] == ICONIC {
             self.send(json!(["window-metadata", wid, { "iconic": true }]));
-        } else if e.type_ == atoms._NET_WM_STATE
-            && data[1..3].contains(&atoms._NET_WM_STATE_MAXIMIZED_HORZ)
-            && data[1..3].contains(&atoms._NET_WM_STATE_MAXIMIZED_VERT) {
-            let maximized = asked(data[0], is_maximized(&states(&self.x, wid, atoms)?, atoms));
-            self.set_maximized(wid, maximized)?;
-            self.send(json!(["window-metadata", wid, { "maximized": maximized }]));
+        } else if e.type_ == atoms._NET_ACTIVE_WINDOW {
+            // the client then tells us that it has the focus
+            self.send(json!(["window-raise", wid]));
+        } else if e.type_ == atoms._NET_WM_STATE {
+            for (name, state) in sizes(atoms) {
+                if has(&data[1..3], &state) {
+                    let on = asked(data[0], has(&states(&self.x, wid, atoms)?, &state));
+                    self.set_state(wid, &state, on)?;
+                    self.send(json!(["window-metadata", wid, { name: on }]));
+                }
+            }
         }
         Ok(())
     }
@@ -94,18 +108,21 @@ impl Server {
         Ok(())
     }
 
-    // Have the application know whether its window is maximized.
-    pub fn set_maximized(&self, wid: u32, maximized: bool) -> Result<()> {
-        let atoms = &self.atoms;
-        let mut states = states(&self.x, wid, atoms)?;
-        if is_maximized(&states, atoms) != maximized {
-            let both = [atoms._NET_WM_STATE_MAXIMIZED_HORZ, atoms._NET_WM_STATE_MAXIMIZED_VERT];
-            states.retain(|state| !both.contains(state));
-            if maximized {
-                states.extend(both);
+    // Have the application know whether its window is in that state.
+    pub fn set_state(&self, wid: u32, state: &[Atom], on: bool) -> Result<()> {
+        let mut states = states(&self.x, wid, &self.atoms)?;
+        if has(&states, state) != on {
+            states.retain(|other| !state.contains(other));
+            if on {
+                states.extend(state);
             }
-            self.x.change_property32(PropMode::REPLACE, wid, atoms._NET_WM_STATE, AtomEnum::ATOM, &states)?;
+            self.x.change_property32(PropMode::REPLACE, wid, self.atoms._NET_WM_STATE, AtomEnum::ATOM, &states)?;
         }
+        Ok(())
+    }
+
+    pub fn set_active(&self, wid: u32) -> Result<()> {
+        self.x.change_property32(PropMode::REPLACE, self.root, self.atoms._NET_ACTIVE_WINDOW, AtomEnum::WINDOW, &[wid])?;
         Ok(())
     }
 }

@@ -17,6 +17,7 @@ use x11rb::rust_connection::{DefaultStream, RustConnection};
 use xpra::net::rand::secure_random_bytes;
 
 use crate::Result;
+use crate::screen::LARGEST;
 
 const COOKIE: &[u8] = b"MIT-MAGIC-COOKIE-1";
 const XVFB_TIMEOUT: Duration = Duration::from_secs(10);
@@ -78,7 +79,8 @@ impl Session {
             .write_all(&auth_entry(display, &cookie))?;
         let mut command = Command::new(xvfb);
         command.arg(format!(":{display}"))
-            .args(["-screen", "0", "8192x4096x24+32", "-nolisten", "tcp", "-noreset", "-dpi", "96"])
+            .args(["-screen", "0", &format!("{}x{}x24+32", LARGEST.0, LARGEST.1)])
+            .args(["-nolisten", "tcp", "-noreset", "-dpi", "96"])
             .args(["+extension", "GLX", "+extension", "Composite", "+extension", "RANDR", "+extension", "RENDER"])
             .arg("-auth").arg(&auth).stdin(Stdio::null());
         // so that it never outlives us, however we go
