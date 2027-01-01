@@ -18,6 +18,13 @@ rust\-xpra \- Xpra client written in Rust
 .br
 .B rust\-xpra
 .B \-\-version
+.br
+.B rust\-xpra start
+.BI : DISPLAY
+.RB [ \-\-xvfb=\c
+.IR PATH ]
+.RB [ \-\- ]
+.IR COMMAND " [" ARGUMENT ...]
 .SH DESCRIPTION
 .B rust\-xpra
 connects to an
@@ -38,7 +45,16 @@ This is a proof of concept, and it requires an
 or later server, in either packet-name mode
 .RB ( XPRA_BACKWARDS_COMPATIBLE
 set or not).
-There is no server implementation: this program is a client only.
+On Linux,
+.B rust\-xpra start
+is a minimal server instead: it runs
+.I COMMAND
+on an
+.B Xvfb
+of its own and shows its windows to the client that connects to
+.BI ssh:// HOST / DISPLAY
+with
+.BR \-\-remote\-xpra .
 .PP
 The client takes at most one argument, the connection target.
 More than one argument, or a target that cannot be parsed, is an error (exit

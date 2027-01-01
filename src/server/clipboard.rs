@@ -1,4 +1,4 @@
-// server/src/clipboard.rs
+// src/server/clipboard.rs
 // The clipboard, for plain text. An application that copies has the client ask for it, and what was
 // copied on the client is ours to hand out.
 use log::debug;
@@ -11,9 +11,9 @@ use x11rb::wrapper::ConnectionExt as _;
 use xpra::net::packet::{yaml_hash, yaml_str};
 use yaml_rust2::Yaml;
 
-use crate::Result;
-use crate::peer::encode;
-use crate::server::{Atoms, Server};
+use crate::server::Result;
+use crate::server::peer::encode;
+use crate::server::server::{Atoms, Server};
 
 pub struct Clipboard {
     // owns the clipboard for the client, and receives what applications copy

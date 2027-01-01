@@ -55,6 +55,8 @@ BuildRequires:		cargo
 BuildRequires:		pkgconfig
 # `spng-sys` and `libz-sys` compile C sources with the `cc` crate:
 BuildRequires:		gcc
+# ... and `openh264-sys2` C++ ones, for the server:
+BuildRequires:		gcc-c++
 BuildRequires:		pkgconfig(zlib)
 # `native-tls` (`ssl://` and `wss://`):
 BuildRequires:		pkgconfig(openssl)
@@ -75,6 +77,8 @@ Requires:			libXi
 Requires:			libxcb
 Requires:			libxkbcommon
 Requires:			libwayland-client
+# only for the server, `rust-xpra start`:
+Recommends:			/usr/bin/Xvfb
 
 %description
 An Xpra client implemented in Rust, built on winit and softbuffer - no GTK or Qt

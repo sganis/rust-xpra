@@ -1,4 +1,4 @@
-// server/src/window.rs
+// src/server/window.rs
 // One top-level window: its pixels, what has changed in them, and what the client is told of it.
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -13,9 +13,9 @@ use x11rb::protocol::xfixes::ConnectionExt as _;
 use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, ImageFormat, Rectangle};
 use x11rb::rust_connection::{ReplyOrIdError, RustConnection};
 
-use crate::Result;
-use crate::server::Atoms;
-use crate::wm::{decorations, has, sizes, states};
+use crate::server::Result;
+use crate::server::server::Atoms;
+use crate::server::wm::{decorations, has, sizes, states};
 
 // up to this many pixels, lossless is always the quicker and the smaller choice
 pub const SMALL: u32 = 256 * 256;

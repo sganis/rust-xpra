@@ -63,6 +63,8 @@ Depends: ${shlibs:Depends}
         ,libxcb1
         ,libxkbcommon0
         ,libwayland-client0
+# only for the server, `rust-xpra start`:
+Recommends: xvfb
 Description: Xpra client written in Rust
  An Xpra client implemented in Rust, built on winit and softbuffer - no GTK
  or Qt dependency. It speaks the Xpra protocol over tcp, ssl, ws, wss and

@@ -2,7 +2,8 @@
 
 # rust-xpra
 
-Xpra client implemented in [rust](https://www.rust-lang.org/), for MS Windows, Linux and macOS.
+Xpra client implemented in [rust](https://www.rust-lang.org/), for MS Windows, Linux and macOS, with a minimal
+server for Linux.
 
 ## Status
 
@@ -21,7 +22,7 @@ cannot satisfy it says "incompatible version" instead of failing later on an unk
 The server may be run in either mode: nothing sent depends on `XPRA_BACKWARDS_COMPATIBLE`, and the
 packets the client *receives* are accepted under both their pre-6.5 and their current names.
 
-There is no server implementation. Plain-text clipboard synchronization is supported, as is automatic
+On Linux the same program is also a minimal server — see [Server](#server). Plain-text clipboard synchronization is supported, as is automatic
 server-to-client speaker forwarding on Windows. On Linux and macOS, a server running on the same host sends its pixels
 through shared memory rather than the socket — see [Shared memory transfers](#shared-memory-transfers).
 
@@ -269,6 +270,29 @@ no `ProxyJump`, no host certificate, no FIDO or PKCS#11 key and no GSSAPI/Kerber
   by `XPRA_SSH_ACCEPT_NEW_HOST` (`yes` or `no`) when that is set, for an unattended client, and otherwise asked about
   with `pinentry` or, on MS Windows, a message box. A wrong password fails the connection instead of being asked for
   again. The time taken to answer does not count towards `--timeout`.
+
+## Server
+
+On Linux, `xpra start` shows the windows of one application, with the keyboard, the mouse, the pointer's shape and a
+plain-text clipboard, over ssh. Nothing else is planned: no audio, printing, file transfers or other transports.
+
+```shell
+cargo build --release      # also needs a C++ compiler and nasm, for h264
+xpra start :7 [--xvfb=PATH] -- xterm
+```
+
+It runs the application on an `Xvfb` of its own, and is that display's window manager. Without `--xvfb` it uses the
+`Xvfb` beside the program, or else the one on the `PATH`. It stays in the foreground, and exits with the application's
+exit status. The application starts with the first client, to draw for the resolution of its screen. Connect with:
+
+```shell
+xpra --remote-xpra=PATH/TO/xpra ssh://HOST/7
+```
+
+A new connection replaces the previous one, and the session goes on without any. `XPRA_DEBUG=1` gives a detailed log.
+
+What moves is sent as h264, and as the exact picture once it stops. Everything else is lossless from the start, bar
+large photos.
 
 ## System tray
 

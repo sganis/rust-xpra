@@ -1,4 +1,4 @@
-// server/src/client.rs
+// src/server/client.rs
 // What the client asks of the session: its packets, and what each one does to the X server.
 use std::os::unix::net::UnixStream;
 
@@ -10,13 +10,13 @@ use x11rb::protocol::xtest::ConnectionExt as _;
 use xpra::net::packet::{Packet, yaml_hash, yaml_hash_strings, yaml_i32, yaml_u32, yaml_u64};
 use yaml_rust2::Yaml;
 
-use crate::Result;
-use crate::clipboard::copied;
-use crate::peer::Peer;
-use crate::screen;
-use crate::server::{Server, survive};
-use crate::window::family;
-use crate::wm::sizes;
+use crate::server::Result;
+use crate::server::clipboard::copied;
+use crate::server::peer::Peer;
+use crate::server::screen;
+use crate::server::server::{Server, survive};
+use crate::server::window::family;
+use crate::server::wm::sizes;
 
 // how often the client asks whether we are still there, in seconds
 const PING: u32 = 5;

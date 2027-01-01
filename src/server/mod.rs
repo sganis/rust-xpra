@@ -1,4 +1,4 @@
-// server/src/main.rs
+// src/server/mod.rs
 // A minimal xpra server: it shows the windows of one application, over ssh, and nothing else.
 mod client;
 mod clipboard;
@@ -22,13 +22,13 @@ use log::{LevelFilter, Log, Metadata, Record, error};
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const USAGE: &str = "usage:
-  xpra-server start :DISPLAY [--xvfb=PATH] [--] COMMAND [ARGUMENT...]
-  xpra-server _proxy [DISPLAY]
+  xpra start :DISPLAY [--xvfb=PATH] [--] COMMAND [ARGUMENT...]
+  xpra _proxy [DISPLAY]
 
 `start` runs COMMAND when the first client connects, to draw for the resolution of its screen,
 until it exits, and exits with its status.
-Without --xvfb it uses the Xvfb beside xpra-server, or else the one on $PATH.
-Connect to it with: xpra --remote-xpra=PATH/TO/xpra-server ssh://HOST/DISPLAY
+Without --xvfb it uses the Xvfb beside xpra, or else the one on $PATH.
+Connect to it with: xpra --remote-xpra=PATH/TO/xpra ssh://HOST/DISPLAY
 Set XPRA_DEBUG=1 for a detailed log.";
 
 struct Logger;
@@ -88,12 +88,16 @@ fn find_xvfb(program: &Path) -> String {
     if beside.is_file() { beside.display().to_string() } else { "Xvfb".into() }
 }
 
-fn main() {
+/// Runs the server, which has its own options and its own log: standard output carries the protocol.
+/// Returns its exit status, or nothing if this command line is for the client.
+pub fn main(args: &[String]) -> Option<i32> {
+    if !matches!(args.first()?.as_str(), "start" | "_proxy") {
+        return None;
+    }
     let debug = std::env::var_os("XPRA_DEBUG").is_some();
     log::set_max_level(if debug { LevelFilter::Debug } else { LevelFilter::Info });
     let _ = log::set_logger(&Logger);
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let result = match parse(&args) {
+    let result = match parse(args) {
         Some(Action::Start { display, xvfb, command }) => {
             let xvfb = xvfb.unwrap_or_else(|| find_xvfb(&std::env::current_exe().unwrap_or_default()));
             server::run(display, &xvfb, &command)
@@ -104,18 +108,25 @@ fn main() {
             Ok(2)
         }
     };
-    std::process::exit(result.unwrap_or_else(|e| {
+    Some(result.unwrap_or_else(|e| {
         error!("{e}");
         1
-    }));
+    }))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, find_xvfb, parse};
+    use super::{Action, find_xvfb, main, parse};
 
     fn args(line: &str) -> Option<Action> {
         parse(&line.split_whitespace().map(String::from).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn any_other_command_line_is_for_the_client() {
+        for line in ["", "ssh://host/7", "--help", "host:10000", "--ssh=ssh ssh://host/start"] {
+            assert_eq!(main(&line.split_whitespace().map(String::from).collect::<Vec<_>>()), None, "{line}");
+        }
     }
 
     #[test]
@@ -136,7 +147,7 @@ mod tests {
     fn the_xvfb_beside_the_program_comes_first() {
         let dir = std::env::temp_dir().join(format!("xpra-server-test-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
-        let program = dir.join("xpra-server");
+        let program = dir.join("xpra");
         assert_eq!(find_xvfb(&program), "Xvfb");
         std::fs::write(dir.join("Xvfb"), "").unwrap();
         let found = find_xvfb(&program);

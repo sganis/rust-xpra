@@ -1,4 +1,4 @@
-// server/src/key.rs
+// src/server/key.rs
 // Turns the client's key events into key presses on the X server.
 //
 // The client names the character a key produced on *its* layout, not the key, so no layout has to
@@ -108,7 +108,7 @@ pub struct Keyboard {
 }
 
 impl Keyboard {
-    pub fn new(x: Arc<RustConnection>) -> crate::Result<Keyboard> {
+    pub fn new(x: Arc<RustConnection>) -> crate::server::Result<Keyboard> {
         // the client repeats its keys itself, and stops doing so when the network does
         x.change_keyboard_control(&ChangeKeyboardControlAux::new().auto_repeat_mode(AutoRepeatMode::OFF))?;
         let keymap = Keymap::load(&x)?;

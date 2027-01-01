@@ -1,4 +1,4 @@
-// server/src/shape.rs
+// src/server/shape.rs
 // Menus that are not rectangles, most often for their round corners. The client only knows
 // rectangles, so around the shape it gets what is behind the menu.
 use x11rb::connection::Connection;
@@ -6,8 +6,8 @@ use x11rb::protocol::shape::SK;
 use x11rb::protocol::xfixes::ConnectionExt as _;
 use x11rb::protocol::xproto::*;
 
-use crate::Result;
-use crate::server::Server;
+use crate::server::Result;
+use crate::server::server::Server;
 
 impl Server {
     // Nothing else draws there, so once is enough, until the menu has another size or shape.

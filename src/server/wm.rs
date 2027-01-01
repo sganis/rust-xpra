@@ -1,4 +1,4 @@
-// server/src/wm.rs
+// src/server/wm.rs
 // What the application expects of a window manager, which is the client's to do: what we say that we
 // can have done, and what is asked of us.
 use serde_json::json;
@@ -7,9 +7,9 @@ use x11rb::protocol::xproto::*;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
-use crate::Result;
-use crate::server::{Atoms, Server};
-use crate::window::XResult;
+use crate::server::Result;
+use crate::server::server::{Atoms, Server};
+use crate::server::window::XResult;
 
 // what an application that minimizes its window asks for, from ICCCM 4.1.4
 const ICONIC: u32 = 3;

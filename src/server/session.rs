@@ -1,4 +1,4 @@
-// server/src/session.rs
+// src/server/session.rs
 // What a session has on disk and around it: its private directory, its X server, and the
 // `_proxy` command that joins an ssh connection to its socket.
 use std::fs::{self, DirBuilder, File};
@@ -16,8 +16,8 @@ use log::debug;
 use x11rb::rust_connection::{DefaultStream, RustConnection};
 use xpra::net::rand::secure_random_bytes;
 
-use crate::Result;
-use crate::screen::LARGEST;
+use crate::server::Result;
+use crate::server::screen::LARGEST;
 
 const COOKIE: &[u8] = b"MIT-MAGIC-COOKIE-1";
 const XVFB_TIMEOUT: Duration = Duration::from_secs(10);

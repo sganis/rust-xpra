@@ -1,12 +1,12 @@
-// server/src/icon.rs
+// src/server/icon.rs
 // The icon of a window, as the png image that is the only kind the client takes.
 use serde_json::json;
 use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
 
-use crate::Result;
-use crate::cursor::png;
-use crate::peer::encode;
-use crate::server::Server;
+use crate::server::Result;
+use crate::server::cursor::png;
+use crate::server::peer::encode;
+use crate::server::server::Server;
 
 // how much of the property to read, in pixels: some applications have an icon of every size in it
 const LONGEST: u32 = 1 << 20;

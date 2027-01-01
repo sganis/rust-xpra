@@ -1,4 +1,4 @@
-// server/src/video.rs
+// src/server/video.rs
 // An h264 stream of one area of a window, with openh264.
 use std::ptr::null_mut;
 
@@ -8,7 +8,7 @@ use yuv::{
     YuvChromaSubsampling, YuvConversionMode, YuvPlanarImageMut, YuvRange, YuvStandardMatrix, bgra_to_yuv420,
 };
 
-use crate::Result;
+use crate::server::Result;
 
 // The same settings as xpra's own encoder. A fixed quality: when the network cannot keep up it is
 // the number of frames that goes down (`FRAMES` in server.rs), not the picture.

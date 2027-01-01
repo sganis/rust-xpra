@@ -1,4 +1,4 @@
-// server/src/cursor.rs
+// src/server/cursor.rs
 // The pointer's shape, as the png image that is the only cursor encoding the client takes.
 use serde_json::json;
 use x11rb::connection::Connection;
@@ -6,8 +6,8 @@ use x11rb::protocol::xfixes::{ConnectionExt as _, GetCursorImageAndNameReply};
 use x11rb::protocol::xproto::{ChangeWindowAttributesAux, ConnectionExt as _};
 use x11rb::rust_connection::RustConnection;
 
-use crate::Result;
-use crate::peer::encode;
+use crate::server::Result;
+use crate::server::peer::encode;
 
 // the arrow in the X cursor font, whose mask is the glyph after it
 const LEFT_PTR: u16 = 68;

@@ -1,4 +1,4 @@
-// server/src/encode.rs
+// src/server/encode.rs
 // The encoder thread: turns captured pixels into `window-draw` packets.
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender};
@@ -8,11 +8,11 @@ use log::{error, warn};
 use serde_json::{Value, json};
 use turbojpeg::{Compressor, Image, PixelFormat, Subsamp};
 
-use crate::Result;
-use crate::peer::encode;
-use crate::server::Msg;
-use crate::video::Stream;
-use crate::window::{Rect, SMALL, Slot};
+use crate::server::Result;
+use crate::server::peer::encode;
+use crate::server::server::Msg;
+use crate::server::video::Stream;
+use crate::server::window::{Rect, SMALL, Slot};
 
 // what makes a picture text or drawing rather than a photo, and how many pixels to look at
 const FEW_COLOURS: usize = 256;

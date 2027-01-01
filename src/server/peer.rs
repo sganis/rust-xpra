@@ -1,4 +1,4 @@
-// server/src/peer.rs
+// src/server/peer.rs
 // One client connection. Both directions have a thread of their own, so that a client that stops
 // reading never holds up the session.
 use std::io::BufReader;
@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use xpra::net::io::{frame_packet, read_packet};
 use xpra::net::serde::parse_packet;
 
-use crate::server::Msg;
+use crate::server::server::Msg;
 
 // how long a client that is being disconnected has to take what was already on its way
 const GOODBYE: Duration = Duration::from_secs(1);

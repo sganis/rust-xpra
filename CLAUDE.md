@@ -10,7 +10,7 @@ Proof-of-concept [Xpra](https://xpra.org/) client written in Rust, for MS Window
 Not usable yet: `tcp`/`ssl`/`ws`/`wss` connections (`ssl`/`wss` verify certificates against the system trust
 store, or with `--verify-tls` against a given certificate, or not at all — see
 `README.md`), plus `ssh` (via a subprocess by default, or in-process with `--features ssh-native`);
-no server/audio/clipboard support. Password
+a minimal server, on Linux only (`src/server/`). Password
 authentication *is* supported (the `hmac+sha256` challenge digest only — see the `challenge` flow below and
 `README.md`). See `README.md` for known Linux/Wayland limitations (window positioning, override-redirect, NumLock
 — all downstream of Wayland not letting clients query/set absolute desktop position or create truly unmanaged
@@ -790,6 +790,16 @@ The crate has both a library part (`xpra`, `src/lib.rs`) and a binary (`src/main
     Per-window decoders are released when the window closes: the UI thread forwards `lost-window` down the
     same channel as draws (so still-queued draws for that window drain first), and the decode loop drops that
     `wid`'s `H264Decoder`.
+
+- `src/server/` (Linux only): a minimal server in the same binary, for the windows of one application over ssh.
+  `main.rs` hands `start` and `_proxy` to `server::main` before anything of the client runs, the log included:
+  `_proxy` carries the protocol on standard output, so the server logs to standard error. `README.md` has its use.
+  - `server.rs` is the session: everything arrives as a `Msg` on one channel and is handled on one thread. The
+    others only wait, for the X server, the client (`peer.rs`) and the encoder (`encode.rs`, `video.rs` for h264).
+  - `session.rs` has the private directory, the `Xvfb` and the `_proxy` that joins an ssh connection to the socket.
+  - `client.rs` is what the client asks for, `window.rs` what it is told of a window, and `wm.rs` what the application
+    expects of a window manager. `screen.rs` has the application draw for the client's resolution.
+  - `opt-level` is 3 because of it: `"z"` also applies to the C of the codecs.
 
 - `src/main.rs`: binary entry point. Builds a `winit::event_loop::EventLoop<Packet>`, spawns the decode thread,
   and runs `event_loop.run_app(&mut app)`. `App` — **not** `XpraClient` — is the `ApplicationHandler` for the

@@ -25,6 +25,8 @@ use xpra::net::uri::{host_only, parse_target, Scheme, Target};
 use xpra::net::{ssh, tls, websocket};
 
 mod client;
+#[cfg(target_os = "linux")]
+mod server;
 use client::ask;
 use client::client::{client_packet, XpraClient};
 use client::connect_dialog::{ConnectAction, ConnectDetails, ConnectDialog};
@@ -48,6 +50,10 @@ fn verbosity<I: IntoIterator<Item = S>, S: AsRef<str>>(args: I, default: LevelFi
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    if let Some(status) = server::main(&env::args().skip(1).collect::<Vec<_>>()) {
+        process::exit(status);
+    }
     let level = verbosity(env::args().skip(1), if cfg!(debug_assertions) {
         LevelFilter::Debug
     }
@@ -83,6 +89,9 @@ Targets:
 
 ssl:// and wss:// verify the server's certificate chain and hostname against the
 system trust store, or against the certificate given with --verify-tls.
+
+Server, on Linux only, for the windows of one application over ssh:
+  start :DISPLAY [--xvfb=PATH] [--] COMMAND [ARGUMENT...]
 
 Options:
   -h, --help                          show this help and exit

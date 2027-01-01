@@ -1,4 +1,4 @@
-// server/src/screen.rs
+// src/server/screen.rs
 // The client's screen, which the application is to take for its own: the resolution it draws for, and
 // the size its windows and menus have to fit in.
 use x11rb::connection::Connection;
@@ -8,8 +8,8 @@ use x11rb::rust_connection::RustConnection;
 use xpra::net::packet::{yaml_hash, yaml_u32};
 use yaml_rust2::Yaml;
 
-use crate::Result;
-use crate::client::integers;
+use crate::server::Result;
+use crate::server::client::integers;
 
 // what the display starts with, and the most it can have
 pub const LARGEST: (u16, u16) = (8192, 4096);

@@ -1,4 +1,4 @@
-// server/src/server.rs
+// src/server/server.rs
 // The session: a window manager for the application on one side, an xpra server on the other.
 //
 // Everything that happens arrives as a `Msg` on one channel and is handled on this one thread.
@@ -26,15 +26,15 @@ use x11rb::rust_connection::{ReplyError, ReplyOrIdError, RustConnection};
 use x11rb::wrapper::ConnectionExt as _;
 use xpra::net::packet::Packet;
 
-use crate::Result;
-use crate::clipboard::Clipboard;
-use crate::cursor::{self, cursor_packet};
-use crate::encode::{self, Job, Work};
-use crate::key::Keyboard;
-use crate::peer::Peer;
-use crate::session::{Session, resources};
-use crate::window::{Capture, Slot, Window, metadata, title};
-use crate::wm;
+use crate::server::Result;
+use crate::server::clipboard::Clipboard;
+use crate::server::cursor::{self, cursor_packet};
+use crate::server::encode::{self, Job, Work};
+use crate::server::key::Keyboard;
+use crate::server::peer::Peer;
+use crate::server::session::{Session, resources};
+use crate::server::window::{Capture, Slot, Window, metadata, title};
+use crate::server::wm;
 
 // no window is sent more often than this
 const FRAME: Duration = Duration::from_millis(16);
