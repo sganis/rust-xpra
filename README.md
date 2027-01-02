@@ -292,7 +292,7 @@ xpra --remote-xpra=PATH/TO/xpra ssh://HOST/7
 
 A new connection replaces the previous one, and the session goes on without any. It ends when the application has exited
 and its windows are gone, with the exit status of the application; one that goes to the background has 5 seconds to open a
-window. `XPRA_DEBUG=1` gives a detailed log. On the same host, `xpra list` has the displays of your sessions, and
+window, and to finish after its last one. `XPRA_DEBUG=1` gives a detailed log. On the same host, `xpra list` has the displays of your sessions, and
 `xpra info`, `xpra detach` and `xpra stop` take one of them, which can be left out if there is only one.
 
 What moves is sent as h264, and as the exact picture once it stops. Everything else is lossless from the start, bar

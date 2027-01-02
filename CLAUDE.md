@@ -802,6 +802,7 @@ The crate has both a library part (`xpra`, `src/lib.rs`) and a binary (`src/main
     directory is what keeps two sessions that choose a display at the same moment from getting the same one.
   - `control.rs` is `info`, `detach` and `stop`, which are a `request` in the hello. A session lasts as long as its
     windows, not its command: many applications (gnome-terminal, Sublime Text) leave another process behind and exit.
+    That one gets 5 seconds after its last window (`GRACE`): VS Code is still saving then, and crashes without its X server.
   - `client.rs` is what the client asks for, `window.rs` what it is told of a window, and `wm.rs` what the application
     expects of a window manager. `screen.rs` has the application draw for the client's resolution.
   - `opt-level` is 3 because of it: `"z"` also applies to the C of the codecs.

@@ -39,8 +39,11 @@ use crate::server::wm;
 
 // no window is sent more often than this
 const FRAME: Duration = Duration::from_millis(16);
-// how long an application that went to the background has to open a window, or another one
+// how long an application that went to the background has to open a window or another one, and to end by
+// itself after its last one: VS Code is still saving then, and crashes if its X server goes away
 const GRACE: Duration = Duration::from_secs(5);
+// how long after the end of a process its windows may still be there
+const LINGER: Duration = Duration::from_millis(500);
 // frames on their way to the client: more than this would only add delay
 const FRAMES: usize = 2;
 
@@ -112,8 +115,9 @@ pub struct Server {
     pub dpi: u32,
     // what the client shows the session as
     pub name: String,
-    // the status the application ended with, and whether it had opened a window by then
-    exited: Option<(i32, bool)>,
+    // the status the command ended with, and from when on a window that goes is not one of its own,
+    // but of what it left in the background
+    exited: Option<(i32, Instant)>,
     // whether there has been a window, and since when there is none
     shown: bool,
     empty: Instant,
@@ -228,10 +232,10 @@ impl Server {
     }
 
     // Whether the application is over, as the status to end with and what to tell the client, or else how
-    // long until that has to be looked at again. One that goes to the background, as editors do, has
-    // exited before its first window shows: it is over once it has had none for a while.
+    // long until that has to be looked at again. One that goes to the background, as editors do, exits
+    // before its windows show or go away: it is over once it has had none for a while.
     fn over(&self) -> std::result::Result<(i32, String), Option<Duration>> {
-        let Some((code, shown)) = self.exited else {
+        let Some((code, since)) = self.exited else {
             return Err(None);
         };
         if self.windows.values().any(|window| !window.popup) {
@@ -239,7 +243,7 @@ impl Server {
         }
         let left = GRACE.saturating_sub(self.empty.elapsed());
         match code {
-            0 if !shown && !left.is_zero() => Err(Some(left)),
+            0 if self.empty >= since && !left.is_zero() => Err(Some(left)),
             0 if self.shown => Ok((0, SHUTDOWN.into())),
             0 => Ok((1, "error: the application ended without opening a window".into())),
             _ => Ok((code, format!("error: the application ended with status {code}"))),
@@ -272,7 +276,13 @@ impl Server {
                     Msg::Gone(id) => self.gone(id),
                     Msg::Encoded { wid, slot, lossy, text } => self.encoded(wid, slot, lossy, text),
                     Msg::Exited(code) => {
-                        (self.exited, self.empty) = (Some((code, self.shown)), Instant::now());
+                        let mut since = Instant::now();
+                        if self.shown {
+                            since += LINGER;
+                        } else {
+                            self.empty = since;
+                        }
+                        self.exited = Some((code, since));
                         Ok(())
                     }
                     Msg::End(code, reason) => return Ok((code, reason)),
