@@ -777,7 +777,16 @@ def report(name, here, there, trips, results):
     lines += sorted({f"  {kind}: {result['no gl']}" for kind in KINDS for result in results[kind] if "no gl" in result})
     lines += sorted({f"  drawn by {result['renderer']}" for kind in KINDS for result in results[kind]
                      if "renderer" in result})
-    return "\n".join([*lines, "", f"The program draws {RATE} pictures a second, at most. The CPU is the server's."])
+    ratios = []
+    for key in ("start", *dict(CLICKS), *dict(TESTS)):      # every time above; that of a test is its delay
+        portable, rust = ([result[key] for result in results[kind] if key in result] for kind in KINDS)
+        if portable and rust:
+            ratios.append(median(portable) / median(rust))
+    times = math.prod(ratios) ** (1 / len(ratios))          # the geometric mean, as they are ratios
+    return "\n".join([
+        *lines, "", f"The program draws {RATE} pictures a second, at most. The CPU is the server's.", "",
+        f"Xpra Rust is {max(times, 1 / times):.1f}x {'faster' if times >= 1 else 'slower'} than portable"
+        f" (average of the {len(ratios)} times above: {min(ratios):.1f}x to {max(ratios):.1f}x)."])
 
 
 CLUSTER = {"submit", "list", "attach", "detach", "stop", "status", "diagnose", "forget", "clients"}
