@@ -189,9 +189,9 @@ The crate has both a library part (`xpra`, `src/lib.rs`) and a binary (`src/main
         `LOST` (255, OpenSSH's own) when there was none. The status usually comes *after* `ChannelMsg::Eof`, so only
         `Close` ends the session. `kill` drops the whole runtime, and with it the socket and russh's own task;
         dropping the last `SshStream` does the same, which is what ends a session that `--timeout` left behind.
-      - **`--ssh` is only good for a `ProxyCommand`** (`proxy.rs`), in the form SEE passes it for its jump hosts and
-        its web tunnel, `ssh '-oProxyCommand=...'`; anything else in it is an error rather than ignored. SEE looks for
-        `--ssh=` in `--help` before it uses it, so it has to stay listed there. The command is split like `--ssh`
+      - **`--ssh` is only good for a `ProxyCommand`** (`proxy.rs`), in the form used for jump hosts and
+        web tunnels, `ssh '-oProxyCommand=...'`; anything else in it is an error rather than ignored. Launchers look for
+        `--ssh=` in `--help` before they use it, so it has to stay listed there. The command is split like `--ssh`
         itself and run without a shell, with the `%h`s filled in after the split. russh gets its pipes through
         `connect_stream`. On Windows it is in a job (`net/job.rs`) for the reason the other transport's ssh is, and
         tokio reads its pipe on a thread: hence `shutdown_background`, as dropping the runtime waits for that read.

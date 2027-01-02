@@ -95,13 +95,13 @@ mod tests {
         proxy_command(&split(ssh).unwrap()).map(str::to_string)
     }
 
-    // both forms are what SEE passes, for a jump host and for its web tunnel
+    // the two forms in use, for a jump host and for a web tunnel
     #[test]
     fn a_proxy_command_is_taken_out_of_the_ssh_command() {
         assert_eq!(command("ssh '-oProxyCommand=ssh -oBatchMode=yes -oPort=22 -W %h:%p san@jump'").unwrap(),
                    "ssh -oBatchMode=yes -oPort=22 -W %h:%p san@jump");
-        assert_eq!(command("ssh '-oProxyCommand=seecli.exe connect %h %p --url wss://t/tunnel'").unwrap(),
-                   "seecli.exe connect %h %p --url wss://t/tunnel");
+        assert_eq!(command("ssh '-oProxyCommand=relay.exe connect %h %p --url wss://t/tunnel'").unwrap(),
+                   "relay.exe connect %h %p --url wss://t/tunnel");
         assert_eq!(command("ssh -o 'proxycommand=nc %h %p'").unwrap(), "nc %h %p");
     }
 

@@ -921,13 +921,13 @@ mod tests {
         assert!(error.1.contains("only applies to ssh://"), "{}", error.1);
     }
 
-    // what SEE passes over its web tunnel, as the client receives it
+    // what a launcher passes to go through a web tunnel, as the client receives it
     #[test]
     fn the_ssh_command_is_taken_from_the_command_line_and_split() {
-        let options = parse(&["--ssh=ssh '-oProxyCommand=see.exe connect %h %p --url wss://t/tunnel'",
+        let options = parse(&["--ssh=ssh '-oProxyCommand=relay.exe connect %h %p --url wss://t/tunnel'",
                               "ssh://san@node/2"]).unwrap();
         assert_eq!(options.ssh.command.as_deref(),
-                   Some(&["ssh".to_string(), "-oProxyCommand=see.exe connect %h %p --url wss://t/tunnel".to_string()][..]));
+                   Some(&["ssh".to_string(), "-oProxyCommand=relay.exe connect %h %p --url wss://t/tunnel".to_string()][..]));
         assert_eq!(options.target.as_deref(), Some("ssh://san@node/2"));
     }
 

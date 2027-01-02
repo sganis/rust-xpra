@@ -209,11 +209,11 @@ mod tests {
         assert_eq!(words("  ssh \t -v  "), ["ssh", "-v"]);
     }
 
-    // what SEE passes over its web tunnel: the ProxyCommand is one argument, spaces and all
+    // what goes through a web tunnel: the ProxyCommand is one argument, spaces and all
     #[test]
     fn quotes_keep_a_proxy_command_in_one_word() {
-        assert_eq!(words("ssh '-oProxyCommand=see.exe connect %h %p --url wss://t/tunnel'"),
-                   ["ssh", "-oProxyCommand=see.exe connect %h %p --url wss://t/tunnel"]);
+        assert_eq!(words("ssh '-oProxyCommand=relay.exe connect %h %p --url wss://t/tunnel'"),
+                   ["ssh", "-oProxyCommand=relay.exe connect %h %p --url wss://t/tunnel"]);
         assert_eq!(words("ssh \"-oProxyCommand=a b\""), ["ssh", "-oProxyCommand=a b"]);
     }
 
