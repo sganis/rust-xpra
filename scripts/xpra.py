@@ -40,7 +40,8 @@ in ~/src/rust-xpra-server on the node. Variables change them, and the rest:
   XPRA_SERVER     there: the xpra of rust-xpra (src/rust-xpra-server/target/release/xpra)
   XPRA_PYTHON     there: python, 3.8 or later (python3)
   XPRA_PORTABLE   there: the portable xpra, for --bench (xpra)
-  XPRA_VGLRUN     there: that of VirtualGL, for the OpenGL of --bench (virtualgl/bin/vglrun)
+  XPRA_VGLRUN     there: that of VirtualGL, for the OpenGL of --bench (in ~/virtualgl/bin,
+                  /opt/VirtualGL/bin or on the PATH)
 
 Those that are there start at the home, or are absolute.
 """
@@ -96,7 +97,7 @@ MANAGER = there("MANAGER", f"{CHECKOUT}/scripts/xpra.py")
 REMOTE_XPRA = there("SERVER", f"{CHECKOUT}/target/release/xpra")    # with an Xvfb beside it
 REMOTE_PYTHON = there("PYTHON", "python3")
 REMOTE_PORTABLE = there("PORTABLE", "xpra")
-REMOTE_VGLRUN = there("VGLRUN", "virtualgl/bin/vglrun")
+REMOTE_VGLRUN = there("VGLRUN", "")
 
 # that of Windows first: Git's, which may be on the PATH before it, takes 15 ms more for every answer
 SSH = Path(setting("SSH", shutil.which("ssh", path=r"C:\Windows\System32\OpenSSH") or shutil.which("ssh")
@@ -682,7 +683,7 @@ def bench_round(node, kind, tests):
                 try:
                     window = Window(client, GL_TITLE)
                 except Failure as failure:
-                    print(f"  no OpenGL: {failure}", flush=True)
+                    result["no gl"] = node.ask("why")["why"] or str(failure)
                     break
             time.sleep(WARM_UP)
             ahead, _trips = node.clock()
@@ -768,6 +769,9 @@ def report(name, here, there, trips, results):
     for key, title in TESTS:
         lines += ["", title, row("  pictures a second", key + " shown", "{:.0f}"),
                   row("  delay", key, "{:.0f} ms"), row("  CPU for each picture", key + " cpu", "{:.0f} ms")]
+    if not there["gl"]:
+        lines.append("  no vglrun on the node; XPRA_VGLRUN says where it is")
+    lines += sorted({f"  {kind}: {result['no gl']}" for kind in KINDS for result in results[kind] if "no gl" in result})
     return "\n".join([*lines, "", f"The program draws {RATE} pictures a second, at most. The CPU is the server's."])
 
 
@@ -1234,7 +1238,12 @@ def about():
                        f" load {os.getloadavg()[0]:.1f}",
             "servers": f"portable {run([REMOTE_PORTABLE, '--version']).stdout.strip()} ({portable}); rust"
                        f" {run([REMOTE_XPRA, '--version']).stdout.strip()} ({digest(REMOTE_XPRA)})",
-            "gl": os.access(REMOTE_VGLRUN, os.X_OK)}
+            "gl": bool(vglrun())}
+
+
+def vglrun():
+    places = [REMOTE_VGLRUN] if REMOTE_VGLRUN else ["~/virtualgl/bin/vglrun", "/opt/VirtualGL/bin/vglrun", "vglrun"]
+    return next(filter(None, (shutil.which(os.path.expanduser(place)) for place in places)), None)
 
 
 def draw_sources(directory):
@@ -1417,6 +1426,9 @@ def scene(directory, vglrun=None):
             if orders in ready:
                 mode, light = os.read(orders, 64).decode().split()[-1], False
                 if mode == "gl":
+                    errors = os.open(directory / "gl.log", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    os.dup2(errors, 1)
+                    os.dup2(errors, 2)
                     os.execv(vglrun, [vglrun, "-d", "egl", sys.executable, "-Es", __file__, "_scene", str(directory)])
                 picture()
                 due = time.monotonic() + 1 / RATE
@@ -1452,7 +1464,7 @@ class Bench:
                             if not os.path.exists(f"/tmp/.X11-unix/X{number}")
                             and not os.path.exists(f"/tmp/.X{number}-lock"))
         program = [sys.executable, "-Es", str(self.directory / "xpra.py"), "_scene", str(self.directory),
-                   REMOTE_VGLRUN]
+                   vglrun() or "vglrun"]
         reader, writer = os.pipe()
         if kind == "rust":
             xpra = REMOTE_XPRA
@@ -1535,6 +1547,8 @@ class Bench:
         if action == "mode":
             os.write(self.orders, argument.encode() + b"\n")
             return {}
+        if action == "why":
+            return {"why": " ".join(last_lines(self.directory / "gl.log", 2))}
         if action == "drawn":
             lines = (self.directory / "pictures").read_text().splitlines()
             return {"pictures": [[int(word) for word in line.split()] for line in lines]}
