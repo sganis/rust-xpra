@@ -80,7 +80,8 @@ there is no need for any while the package list is this short.
   `cargo` has to be left unversioned: Debian numbered it 0.66 in bookworm and only
   lined it up with rustc from trixie onwards.
 * **Vendored C libraries are avoided where the distribution has a usable one.** Both
-  builds pass `--features webp-dylib` so `libwebp-sys` links the system libwebp, and
+  builds pass `--features webp-dylib` so `libwebp-sys` links the system libwebp
+  (and `--no-default-features`, as `ssh-native` needs rust 1.89), and
   set `TURBOJPEG_SOURCE=pkg-config` — except that the `turbojpeg` crate needs
   libjpeg-turbo >= 3.0, so on releases that ship 2.x (EL9's `turbojpeg-devel`, in CRB,
   is 2.0.90) they probe and fall back to `TURBOJPEG_SOURCE=vendor`, which is why

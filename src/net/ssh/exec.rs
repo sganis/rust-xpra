@@ -1,10 +1,10 @@
 // src/net/ssh/exec.rs
-// The default `ssh://` transport: shells out to the system `ssh` binary and
+// The `ssh://` transport of a build without `ssh-native`: shells out to the system `ssh` binary and
 // treats its stdin/stdout pipes as the byte stream, instead of opening a TCP
 // socket directly - the same approach xpra's own client uses (see
 // `xpra/net/ssh/exec_client.py`), and the reason no SSH library is linked into
-// the default build. `--features ssh-native` replaces this file with
-// `native.rs`, which speaks SSH itself; see `mod.rs` for what that costs.
+// that build. The default one has `native.rs` in place of this file, which
+// speaks SSH itself; see `mod.rs` for what that costs.
 //
 // `Settings::command` is the ssh to run, with its own options, from `--ssh`: a ProxyCommand
 // for a host that is only reachable through a relay, another ssh binary, `plink`

@@ -1,5 +1,5 @@
 // src/net/ssh/native.rs
-// The `--features ssh-native` `ssh://` transport: this client speaks SSH itself, through russh,
+// The default `ssh://` transport (feature `ssh-native`): this client speaks SSH itself, through russh,
 // instead of driving a system `ssh` binary - for the hosts where there is no usable one. See
 // `mod.rs` for what that costs, `host.rs` for host-key checking and `auth.rs` for authentication.
 //

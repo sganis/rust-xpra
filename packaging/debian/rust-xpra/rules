@@ -43,10 +43,10 @@ override_dh_auto_clean:
 
 # cargo resolves and downloads the dependencies here, so this step needs network access:
 override_dh_auto_build:
-	cargo build --release --features webp-dylib
+	cargo build --release --no-default-features --features webp-dylib
 
 override_dh_auto_test:
-	cargo test --release --features webp-dylib
+	cargo test --release --no-default-features --features webp-dylib
 
 override_dh_auto_install:
 	# the cargo binary is called `xpra`; /usr/bin/xpra belongs to the `xpra` package

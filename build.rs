@@ -13,6 +13,12 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    // libjpeg-turbo's cmake insists on the static C runtime (/MT), and everything else here uses the
+    // DLL one: without this the linker warns about having both (LNK4098). The `d` is a debug build's.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg=/NODEFAULTLIB:libcmt");
+        println!("cargo:rustc-link-arg=/NODEFAULTLIB:libcmtd");
+    }
     println!("cargo:rerun-if-changed=assets/xpra.ico");
     println!("cargo:rerun-if-changed=exe.manifest");
 

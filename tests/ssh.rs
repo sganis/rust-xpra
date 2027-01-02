@@ -1,9 +1,9 @@
 // tests/ssh.rs
-// End-to-end test of the native ssh transport (`--features ssh-native`) against a real `sshd`:
+// End-to-end test of the native ssh transport (feature `ssh-native`) against a real `sshd`:
 // key authentication, the host-key check, the remote command, and both directions of the stream.
 //
 // Unix only, and `#[ignore]`d, because it needs `sshd` and `ssh-keygen` on the machine running it -
-// `cargo test --features ssh-native -- --ignored`. The CI job `ssh-native` installs
+// `cargo test -- --ignored`. The CI job `ssh-native` installs
 // openssh-server and runs exactly that; everything the unit tests can cover without a server is
 // covered there instead (see src/net/ssh/).
 #![cfg(all(feature = "ssh-native", unix))]

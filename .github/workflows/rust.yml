@@ -22,10 +22,9 @@ jobs:
     - uses: actions/checkout@v4
     - name: Build
       run: cargo build --verbose
-    # the ssh-native transport exists for Windows workstations with no OpenSSH client, so it has
-    # to keep building here even though its own tests need a Unix sshd (see the job below)
-    - name: Build with the native ssh transport
-      run: cargo build --features ssh-native --verbose
+    # the other ssh transport, which runs the system's ssh: the packages are built with it
+    - name: Build without the native ssh transport
+      run: cargo build --no-default-features --verbose
 
   build-linux:
 

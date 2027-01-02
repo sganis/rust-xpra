@@ -106,7 +106,7 @@ fi
 export CARGO_HOME="$(pwd)/.cargo-home"
 export TURBOJPEG_SOURCE=%{turbojpeg_source}
 export TURBOJPEG_STATIC=%{turbojpeg_static}
-cargo build --release --features webp-dylib
+cargo build --release --no-default-features --features webp-dylib
 
 
 %check
@@ -114,7 +114,7 @@ cargo build --release --features webp-dylib
 export CARGO_HOME="$(pwd)/.cargo-home"
 export TURBOJPEG_SOURCE=%{turbojpeg_source}
 export TURBOJPEG_STATIC=%{turbojpeg_static}
-cargo test --release --features webp-dylib
+cargo test --release --no-default-features --features webp-dylib
 
 
 %install

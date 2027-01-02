@@ -28,9 +28,10 @@
   * [ask the server to refresh windows without loss](https://github.com/Xpra-org/rust-xpra/commit/ab4c97ae488268bc70deb75622874a218df8c0f7) —
     the last lossy picture of a window that had stopped changing was never replaced, which left its text blurred
 * 🖧 Network:
-  * [speak ssh without an `ssh` program, in builds with `--features ssh-native`](https://github.com/Xpra-org/rust-xpra/commit/fb15a2709ccdc80381e532da02634a7ef6cfde34) —
-    for the workstations where OpenSSH is missing or blocked by policy; off by default, and it does not read `ssh_config`
-  * [take a `ProxyCommand` in `--ssh` in those builds](https://github.com/Xpra-org/rust-xpra/commit/d65622b277d8e33db49762145f5b1b9ae3ed12ae) —
+  * [speak ssh without an `ssh` program](https://github.com/Xpra-org/rust-xpra/commit/fb15a2709ccdc80381e532da02634a7ef6cfde34) —
+    for the workstations where OpenSSH is missing or blocked by policy. It does not read `ssh_config`:
+    build with `--no-default-features` to use the system's `ssh`, as the Linux packages do
+  * [take a `ProxyCommand` in `--ssh` when there is no `ssh` program](https://github.com/Xpra-org/rust-xpra/commit/d65622b277d8e33db49762145f5b1b9ae3ed12ae) —
     some servers can only be reached through a jump host or a tunnel
   * [notice failed and dead connections](https://github.com/Xpra-org/rust-xpra/commit/6eda8950e3fb98221b84be89e45687eaa5958117) —
     a session whose server or network had gone just froze: its windows and tray icon now say so after 15 seconds,

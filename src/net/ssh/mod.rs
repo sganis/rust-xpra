@@ -1,12 +1,12 @@
 // src/net/ssh/mod.rs
 // `ssh://` transport, in one of two mutually exclusive implementations:
 //
-// - `exec.rs` (the default) shells out to the system `ssh` binary and treats
+// - `exec.rs` (`--no-default-features`) shells out to the system `ssh` binary and treats
 //   its stdin/stdout pipes as the byte stream, the same approach xpra's own
 //   client uses (see `xpra/net/ssh/exec_client.py`). No SSH library, and
 //   `ssh_config`, `ProxyJump`, smartcards and Kerberos all keep working
 //   because OpenSSH is doing the work.
-// - `native.rs` (`--features ssh-native`) speaks SSH itself, through russh.
+// - `native.rs` (the default, feature `ssh-native`) speaks SSH itself, through russh.
 //   It exists for the hosts where there is no usable `ssh` binary at all -
 //   corporate workstations where the OpenSSH client is not installed or is
 //   blocked by policy - and it is *not* a superset: of the ssh_config

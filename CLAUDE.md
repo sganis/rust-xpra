@@ -9,7 +9,7 @@ For version updates, follow the complete checklist in [AGENTS.md](AGENTS.md).
 Proof-of-concept [Xpra](https://xpra.org/) client written in Rust, for MS Windows and Linux (X11 and Wayland).
 Not usable yet: `tcp`/`ssl`/`ws`/`wss` connections (`ssl`/`wss` verify certificates against the system trust
 store, or with `--verify-tls` against a given certificate, or not at all — see
-`README.md`), plus `ssh` (via a subprocess by default, or in-process with `--features ssh-native`);
+`README.md`), plus `ssh` (in-process by default, or via a subprocess with `--no-default-features`);
 a minimal server, on Linux only (`src/server/`). Password
 authentication *is* supported (the `hmac+sha256` challenge digest only — see the `challenge` flow below and
 `README.md`). See `README.md` for known Linux/Wayland limitations (window positioning, override-redirect, NumLock
@@ -39,12 +39,10 @@ cargo build
 and printed by `--version`. The server accepts any `version` and only validates `protocol-version`
 when present; `MIN_PROTOCOL_VERSION` is the oldest server this client supports.
 
-`.cargo/config.toml` sets `TURBOJPEG_SOURCE=pkg-config` + `TURBOJPEG_STATIC=1` so that `turbojpeg` links against
-the system libjpeg-turbo (needs its dev headers, and version >= 3.0) instead of compiling `turbojpeg-sys`' vendored
-copy. Cargo's `[env]` does not override variables already set in the process environment, so both CI workflows set
-`TURBOJPEG_SOURCE=vendor` in their top-level `env:` block to opt back into the vendored build — the GitHub runners
-have no libjpeg-turbo 3.x (and the Windows ones no `pkg-config`). Same escape hatch locally: set
-`TURBOJPEG_SOURCE=vendor` in the environment (requires `cmake` + `nasm`) if the system libjpeg-turbo is too old.
+`.cargo/config.toml` sets `TURBOJPEG_SOURCE=vendor` + `TURBOJPEG_STATIC=1` so that `turbojpeg` compiles
+`turbojpeg-sys`' vendored libjpeg-turbo (requires `cmake` + `nasm`). Cargo's `[env]` does not override variables
+already set in the process environment, so `TURBOJPEG_SOURCE=pkg-config` there links against the system's instead
+(needs its dev headers, and version >= 3.0), which is what the packages do where they can.
 
 `libwebp-sys` is the opposite default: it builds its **vendored** libwebp C sources with `cc` and links them
 statically, which is what the all-in-one CI release binaries want and needs no extra tooling (no `cmake`/`nasm`/
@@ -128,7 +126,7 @@ The crate has both a library part (`xpra`, `src/lib.rs`) and a binary (`src/main
   - `net/ssh/`: `ssh://`, in **two mutually exclusive implementations** picked at build time. Both expose the same
     functions and the same `SshStream` type, so `net/connection.rs`, `main.rs` and the client do not know which is in
     use: anything one of them gains (`kill`, `finish`, `exit_status`, `is_remote_failure`, `can_ask`,
-    `split_command`) the other needs too, and `cargo test` has to pass with and without `--features ssh-native`.
+    `split_command`) the other needs too, and `cargo test` has to pass with and without `--no-default-features`.
     `mod.rs` holds what they share. The remote command is `sh -c 'if command -v "xpra" ...; then xpra
     _proxy [DISPLAY]; else ...; fi'`, matching what xpra's own client runs over ssh (see
     `xpra/net/ssh/exec_client.py:get_ssh_command` upstream) — `xpra _proxy` bridges stdin/stdout on the remote end
@@ -139,8 +137,8 @@ The crate has both a library part (`xpra`, `src/lib.rs`) and a binary (`src/main
     two callbacks through which prompting enters, since `net/` is the library half and cannot reach the dialogs and
     pinentry in `client/` (`client/ask.rs` builds it); it also adds up how long the user took to answer (`waited`),
     which `connect_within` and the hello timer leave out of `--timeout`.
-    - `ssh/exec.rs` (**the default**): shells out to the system `ssh` binary (or `--ssh`'s, below;
-      `std::process::Command`) and treats its stdin/stdout pipes as the byte stream — no SSH library in the default
+    - `ssh/exec.rs` (`--no-default-features`): shells out to the system `ssh` binary (or `--ssh`'s, below;
+      `std::process::Command`) and treats its stdin/stdout pipes as the byte stream — no SSH library in that
       build, mirroring the `tcp`/`ws` hand-rolled-over-a-library preference here. It ignores `SshPrompt`: `ssh` does
       its own asking.
       - `--ssh=COMMAND` replaces the `ssh` program itself, options included (a `ProxyCommand`, typically).
@@ -164,13 +162,11 @@ The crate has both a library part (`xpra`, `src/lib.rs`) and a binary (`src/main
       interactive stdin (it carries the xpra protocol); host-key/password prompts still work since OpenSSH reads
       those from the controlling terminal, not stdin — ssh's stderr is inherited so such prompts/errors are visible.
       On Windows without a visible console (`can_ask`) nobody would see one, so `-oBatchMode=yes` is added.
-    - `ssh/native.rs` + `ssh/auth.rs` + `ssh/host.rs` + `ssh/proxy.rs` (`--features ssh-native`): speaks SSH itself through
+    - `ssh/native.rs` + `ssh/auth.rs` + `ssh/host.rs` + `ssh/proxy.rs` (**the default**, feature `ssh-native`): speaks SSH itself through
       `russh`, for the hosts where there is no usable `ssh` binary — a corporate workstation where the OpenSSH
       client is absent or blocked by policy. It is **not** a superset of the above: no `ssh_config`, no
-      `ProxyJump`, no host certificates, no FIDO/PKCS#11 keys, no GSSAPI/Kerberos. Off by default, and the
-      default build's dependency graph is unchanged (an optional dependency nothing enables does not appear in
-      `cargo tree`, so `docs/dependency-graph.html` stays byte-identical — that is the check that the feature is
-      really off). The traps:
+      `ProxyJump`, no host certificates, no FIDO/PKCS#11 keys, no GSSAPI/Kerberos. russh needs rust
+      1.89, more than the distributions have: the RPM and DEB builds pass `--no-default-features`. The traps:
       - **The settings are those of two sibling projects that use russh in production**: `ring`, not
         the default `aws-lc-rs`; `nodelay`, off by default in russh; a keepalive every 30 seconds, 3 of them. Since
         0.67 every algorithm is a cargo feature: leaving one out of the list in `Cargo.toml` silently stops offering
@@ -909,7 +905,8 @@ client's), `packaging/rpm/`
   `nasm` are build dependencies for. Setting `TURBOJPEG_STATIC=0` on the *vendored* path makes `turbojpeg-sys`
   emit `-l dylib=turbojpeg`, which links the too-old system library and fails on `undefined reference to tj3Init`.
   Hence `%{turbojpeg_static}` / `$(if $(filter vendor,...))` rather than a constant.
-- `--features webp-dylib` is passed unconditionally so `libwebp-sys` links the distro's shared libwebp.
+- `--features webp-dylib` is passed unconditionally so `libwebp-sys` links the distro's shared libwebp, and
+  `--no-default-features` because `ssh-native` needs rust 1.89.
 - **Six runtime dependencies are listed by hand** (`libX11`, `libXcursor`, `libXi`, `libxcb`, `libxkbcommon`,
   `libwayland-client`): winit, softbuffer and x11rb `dlopen` them, so neither `dh_shlibdeps` nor rpm's dependency
   generator can see them. Anything new that gets `dlopen`ed has to be added to both.
@@ -977,6 +974,8 @@ Pages site, since only `docs/` is published.
   the UPX ones (Linux x86_64/arm64, Windows x86_64) onto `cargo auditable`: UPX compresses the `.dep-v0` section
   along with everything else, so no scanner can read it from a packed binary.
 
+- libjpeg-turbo's cmake always compiles for the static C runtime (`/MT`) on MSVC and all the rest uses the DLL one,
+  hence the two `/NODEFAULTLIB` in `build.rs`: without them the linker warns (LNK4098).
 - `build.rs` embeds the Windows resources: `assets/xpra.ico` (name id `1` — the executable's icon in Explorer,
   and what `tray.rs` loads back at runtime with `LoadImageW`) and `exe.manifest` (the per-monitor-V2 DPI
   manifest, which used to be carried in the repo unreferenced). It gates on `CARGO_CFG_TARGET_OS`, **not**

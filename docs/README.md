@@ -5,7 +5,7 @@
 An interactive map of every crate the [rust-xpra](https://github.com/Xpra-org/rust-xpra) client pulls
 in, for both of its targets. Keeping that set small is a deliberate constraint on the project — the
 WebSocket layer and the SHA1/HMAC-SHA256 implementations are hand-rolled against `std` rather than
-taken from crates, and `ssh` shells out to the system binary instead of linking a client — so this
+taken from crates, and the SSH client can be left out (`--no-default-features`) — so this
 page exists to make the real cost of each dependency visible rather than assumed.
 
 It is a single self-contained file: no external stylesheets, scripts or fonts, so it renders the same

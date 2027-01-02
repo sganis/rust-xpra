@@ -9,7 +9,7 @@ server for Linux.
 
 It builds on MS Windows, Linux (X11 and Wayland) and macOS.
 
-It supports `tcp`/`ssl`/`ws`/`wss` connections, plus `ssh` (via a subprocess, see below) and direct Unix-domain
+It supports `tcp`/`ssl`/`ws`/`wss` connections, plus `ssh` (see below) and direct Unix-domain
 socket connections on Unix platforms. `ssl`/`wss` verify the server's certificate against the system trust
 store, unless `--verify-tls` says otherwise. Password authentication is supported (HMAC digest challenges —
 see [Authentication](#authentication) below).
@@ -182,8 +182,9 @@ still has to match:
 `--verify-tls=false` turns both checks off. Such a connection is encrypted but not authenticated, and so is open
 to interception — it is no better than `tcp://` against an active attacker.
 
-`ssh` shells out to the system `ssh` binary and uses its stdin/stdout pipes as the byte stream (no SSH library
-dependency), running `xpra _proxy [DISPLAY]` on the remote end — the same mechanism xpra's own client uses to
+`ssh` is spoken by the client itself, or by the system's `ssh` in a build made for that: see
+[Without a system ssh](#without-a-system-ssh) for what the first one does not do. What follows is about the second,
+which shells out to the `ssh` binary and uses its stdin/stdout pipes as the byte stream, running `xpra _proxy [DISPLAY]` on the remote end — the same mechanism xpra's own client uses to
 bridge stdin/stdout to an existing display's socket. This requires a working `ssh` in `PATH` (OpenSSH on Linux and
 macOS, or the bundled OpenSSH client on Windows 10 1809+) and `xpra` installed on the remote host.
 
@@ -237,16 +238,16 @@ through and finds no session, the client ends as usual. Shared memory transfers 
 
 ### Without a system ssh
 
-Where there is no usable `ssh` binary — a workstation where the OpenSSH client is not installed, or where policy
-blocks it — build with `--features ssh-native` and the client speaks SSH itself, through
-[russh](https://crates.io/crates/russh), with no subprocess:
+By default the client speaks SSH itself, through [russh](https://crates.io/crates/russh), with no subprocess, so it
+also works where there is no usable `ssh` binary — a workstation where the OpenSSH client is not installed, or where
+policy blocks it. That is the `ssh-native` feature, which needs rust 1.89. To use the system's `ssh` instead, as the
+RPM and DEB packages do:
 
 ```shell
-cargo build --release --features ssh-native
+cargo build --release --no-default-features
 ```
 
-The feature is **off by default** and the two transports are mutually exclusive: a default build has no SSH
-library in it at all, and its dependency graph is unchanged. Nothing outside `src/net/ssh/` differs between them, so
+The two transports are mutually exclusive. Nothing outside `src/net/ssh/` differs between them, so
 `--remote-xpra`, `--timeout`, `--reconnect` and the exit statuses work the same with either.
 
 It is not a superset of the subprocess transport, because everything that came free with OpenSSH has to be
@@ -277,7 +278,7 @@ On Linux, `xpra start` shows the windows of one application, with the keyboard, 
 plain-text clipboard, over ssh. Nothing else is planned: no audio, printing, file transfers or other transports.
 
 ```shell
-cargo build --release      # also needs a C++ compiler and nasm, for h264
+cargo build --release      # also needs a C++ compiler, cmake and nasm, for h264 and jpeg
 xpra start :7 [--xvfb=PATH] [--session-name=NAME] [--timeout=SECONDS] -- xterm
 ```
 
@@ -419,9 +420,8 @@ cargo build --release --features webp-dylib
 ## Dependencies
 
 Keeping the dependency graph small is a deliberate constraint here — it is why the WebSocket layer and the SHA1
-and HMAC-SHA256 implementations are hand-rolled against `std` rather than pulled from crates, and why `ssh`
-shells out to the system binary instead of linking a client — the in-process SSH client is there for the hosts
-that need it, as the opt-in `ssh-native` feature above, and costs nothing when it is off.
+and HMAC-SHA256 implementations are hand-rolled against `std` rather than pulled from crates. The in-process SSH
+client is the exception, for the hosts that need it: it costs nothing in a build without the `ssh-native` feature above.
 
 **[xpra-org.github.io/rust-xpra](https://xpra-org.github.io/rust-xpra/dependency-graph.html)** maps what is
 actually there: for each direct dependency, its full transitive closure, which crates it is the *only* route to
@@ -429,11 +429,11 @@ actually there: for each direct dependency, its full transitive closure, which c
 build time. The same page is committed as `docs/dependency-graph.html` and is entirely self-contained, so it
 works offline from a checkout too.
 
-As of 0.3.0, the Linux graph is 124 crates — 98 linked and 26 build-time only (build scripts and proc-macros) —
-against 77 on Windows, of which 53 are linked and 24 build-time only. The windowing stack dominates both: `winit`
-alone accounts for 76 of the Linux total, 33 of which nothing else reaches, and `softbuffer` adds only 9 more on
-top of it. The page also flags crates present at more than one version — `rustix` and `linux-raw-sys` on Linux,
-the `windows-sys`/`windows-result`/`windows-strings` trio on Windows.
+As of 0.5.0, the Linux graph is 256 crates — 210 linked and 46 build-time only (build scripts and proc-macros) —
+against 209 on Windows, of which 168 are linked and 41 build-time only. `russh` dominates both: it accounts for 134 of
+the Linux total, 105 of which nothing else reaches, against 79 and 31 for `winit`. `softbuffer` adds only 9 more. The
+page also flags crates present at more than one version — `rustix` and `linux-raw-sys` on Linux, the `windows` family
+on Windows.
 
 Regenerate it after changing a dependency (needs python 3 and `cargo`, nothing else):
 

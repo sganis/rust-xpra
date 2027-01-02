@@ -136,7 +136,7 @@ Environment:
   NO_COLOR          never colour the log output
 
 Environment, ssh:// only, and only in a build with the native ssh transport
-(--features ssh-native, which needs no 'ssh' binary and takes nothing but a
+(the default one, which needs no 'ssh' binary and takes nothing but a
 ProxyCommand in --ssh: --ssh=\"ssh '-oProxyCommand=COMMAND'\"):
   XPRA_SSH_PASSWORD the ssh password or key passphrase, used without prompting
   XPRA_SSH_KEY      the private key to authenticate with, instead of the ones
