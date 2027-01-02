@@ -694,7 +694,10 @@ def bench_round(node, kind, tests):
                 time.sleep(0.0005)
             window.check()
             last = node.ask("sample")
-            drawn = dict(node.ask("drawn")["pictures"])
+            answer = node.ask("drawn")
+            drawn = dict(answer["pictures"])
+            if name == "gl":
+                result["renderer"] = answer["renderer"]
             cpu = (last["cpu"] - first["cpu"]) / (last["at"] - first["at"])
             delays = [(when + ahead - drawn[number]) / 1e6
                       for number, when in list(seen.items())[1:] if number in drawn]
@@ -772,6 +775,8 @@ def report(name, here, there, trips, results):
     if not there["gl"]:
         lines.append("  no vglrun on the node; XPRA_VGLRUN says where it is")
     lines += sorted({f"  {kind}: {result['no gl']}" for kind in KINDS for result in results[kind] if "no gl" in result})
+    lines += sorted({f"  drawn by {result['renderer']}" for kind in KINDS for result in results[kind]
+                     if "renderer" in result})
     return "\n".join([*lines, "", f"The program draws {RATE} pictures a second, at most. The CPU is the server's."])
 
 
@@ -1289,7 +1294,7 @@ class Surface:
                 ("glXChooseVisual", pointer, [pointer, number, pointer]),
                 ("glXCreateContext", pointer, [pointer, pointer, pointer, number]),
                 ("glXMakeCurrent", number, [pointer, natural, pointer]),
-                ("glXSwapBuffers", None, [pointer, natural]),
+                ("glXSwapBuffers", None, [pointer, natural]), ("glGetString", ctypes.c_char_p, [number]),
                 ("glFrustum", None, [ctypes.c_double] * 6), ("glTranslatef", None, [real] * 3),
                 ("glRotatef", None, [real] * 4), ("glClearColor", None, [real] * 4),
                 ("glInterleavedArrays", None, [number, number, pointer]),
@@ -1300,6 +1305,7 @@ class Surface:
         context = visual and gl.glXCreateContext(display, visual, None, 1)
         if not context or not gl.glXMakeCurrent(display, window, context):
             raise Failure("no OpenGL")
+        self.renderer = gl.glGetString(0x1F01).decode(errors="replace")
 
         def height(x, y):
             waves = math.sin(5 * x + 2 * y) + math.sin(4 * y - 3 * x)
@@ -1382,6 +1388,8 @@ def scene(directory, vglrun=None):
     orders = os.open(directory / "mode", os.O_RDWR | os.O_NONBLOCK)
     mode, shown, light = "page" if vglrun else "gl", 0, False
     surface = None if vglrun else Surface(display, window)
+    if surface:
+        (directory / "renderer").write_text(surface.renderer)
 
     def fill(colour, *where):
         x11.XSetForeground(display, pen, 0xffffff if colour else 0)
@@ -1551,7 +1559,10 @@ class Bench:
             return {"why": " ".join(last_lines(self.directory / "gl.log", 2))}
         if action == "drawn":
             lines = (self.directory / "pictures").read_text().splitlines()
-            return {"pictures": [[int(word) for word in line.split()] for line in lines]}
+            renderer = "".join(last_lines(self.directory / "renderer"))
+            if re.search("llvmpipe|softpipe|swrast", renderer):
+                renderer += ", on the CPU: no GPU"
+            return {"pictures": [[int(word) for word in line.split()] for line in lines], "renderer": renderer}
         return {"sample": self.sample, "stop": self.stop}[action]()
 
 
