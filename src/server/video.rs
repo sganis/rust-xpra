@@ -141,6 +141,22 @@ mod tests {
     }
 
     #[test]
+    fn a_page_that_scrolls_is_not_sent_again() {
+        // strokes with nothing in common between the lines, as those of text
+        let page = |top: usize| -> Vec<u8> {
+            (0..640 * 480).flat_map(|i| {
+                let place = ((i / 640 + top) / 2 * 1000 + i % 640 / 3) as u32;
+                let noise = (place ^ place >> 7).wrapping_mul(0x9E37_79B1);
+                [if (noise ^ noise >> 15).wrapping_mul(0x85EB_CA77) >> 30 == 0 { 220 } else { 30 }; 4]
+            }).collect()
+        };
+        let mut stream = Stream::new(640, 480).unwrap();
+        let first = stream.encode(&page(0)).unwrap();
+        let second = stream.encode(&page(40)).unwrap();
+        assert!(second.len() * 4 < first.len(), "{} after {}", second.len(), first.len());
+    }
+
+    #[test]
     fn an_area_that_is_too_large_is_an_error() {
         assert!(Stream::new(8192, 4096).is_err());
     }
