@@ -10,8 +10,9 @@ use yuv::{
 
 use crate::server::Result;
 
-// The same settings as xpra's own encoder. A fixed quality: when the network cannot keep up it is
-// the number of frames that goes down (`FRAMES` in server.rs), not the picture.
+// The same settings as xpra's own encoder, but for the kind of picture. A fixed quality: when the
+// network cannot keep up it is the number of frames that goes down (`FRAMES` in server.rs), not the
+// picture.
 const QP: i32 = 29;
 const THREADS: u16 = 2;
 
@@ -44,7 +45,10 @@ impl Stream {
             let api = &**encoder;
             let mut params: SEncParamExt = std::mem::zeroed();
             check("defaults", api.GetDefaultParams.ok_or("no defaults")?(encoder, &mut params))?;
-            params.iUsageType = CAMERA_VIDEO_REAL_TIME;
+            // looks for what has scrolled, or else every step of a page of text is sent in full
+            params.iUsageType = SCREEN_CONTENT_REAL_TIME;
+            // which it cannot do along with that, and says so
+            params.bEnableAdaptiveQuant = false;
             params.iPicWidth = w as i32;
             params.iPicHeight = h as i32;
             params.fMaxFrameRate = 30.0;

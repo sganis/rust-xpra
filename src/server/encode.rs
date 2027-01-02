@@ -51,6 +51,8 @@ struct Video {
 struct Encoder {
     jpeg: Compressor,
     videos: HashMap<u32, Video>,
+    // whether text is exact while it moves too, which takes longer than h264
+    exact_text: bool,
 }
 
 // Keep the several megabytes that every picture takes, for the next one. Or else the allocator may
@@ -68,7 +70,8 @@ pub fn run(queue: Receiver<Work>, inbox: Sender<Msg>) {
         Ok(jpeg) => jpeg,
         Err(e) => return error!("no jpeg encoder: {e}"),
     };
-    let mut encoder = Encoder { jpeg, videos: HashMap::new() };
+    let exact_text = std::env::var_os("XPRA_EXACT_TEXT").is_some();
+    let mut encoder = Encoder { jpeg, videos: HashMap::new(), exact_text };
     for work in queue {
         let job = match work {
             Work::Encode(job) => job,
@@ -120,7 +123,7 @@ impl Encoder {
         if area.size() <= SMALL {
             return ("webp", None, webp(pixels, w, h));
         }
-        let exact = job.lossless || few_colours(pixels) && (!job.moving || is_text(pixels, w));
+        let exact = job.lossless || few_colours(pixels) && (!job.moving || self.exact_text && is_text(pixels, w));
         if job.moving && !exact && area.is_even() {
             if let Some(stream) = self.stream(job, area) {
                 return ("h264", Some(stream.frames), stream.encode(pixels));

@@ -39,6 +39,7 @@ in ~/src/rust-xpra-server on the node. Variables change them, and the rest:
   XPRA_MANAGER    there: this file (src/rust-xpra-server/scripts/xpra.py)
   XPRA_SERVER     there: the xpra of rust-xpra (src/rust-xpra-server/target/release/xpra)
   XPRA_PYTHON     there: python, 3.8 or later (python3)
+  XPRA_EXACT_TEXT 1 for text that is exact while it scrolls too, which is slower
   XPRA_PORTABLE   there: the portable xpra, for bench (xpra)
   XPRA_VGLRUN     there: that of VirtualGL, for the OpenGL of bench (in ~/virtualgl/bin,
                   /opt/VirtualGL/bin or on the PATH)
@@ -98,6 +99,8 @@ REMOTE_XPRA = there("SERVER", f"{CHECKOUT}/target/release/xpra")    # with an Xv
 REMOTE_PYTHON = there("PYTHON", "python3")
 REMOTE_PORTABLE = there("PORTABLE", "xpra")
 REMOTE_VGLRUN = there("VGLRUN", "")
+# for the Rust server, which reads it there
+EXACT_TEXT = "XPRA_EXACT_TEXT=1 " if setting("EXACT_TEXT", "") else ""
 
 # that of Windows first: Git's, which may be on the PATH before it, takes 15 ms more for every answer
 SSH = Path(setting("SSH", shutil.which("ssh", path=r"C:\Windows\System32\OpenSSH") or shutil.which("ssh")
@@ -193,8 +196,8 @@ def remote(node, command, text, hold=False):
 def server(action, key="", request=None, node=HOST):
     """Call this same file on the cluster, and yield its answers."""
     # the other half finds the server beside itself, unless told
-    told = f"env XPRA_SERVER={shlex.quote(REMOTE_XPRA)} " if "XPRA_SERVER" in os.environ else ""
-    command = f"{told}{REMOTE_PYTHON} -Es {MANAGER} _cluster {action} {key}"
+    told = f"XPRA_SERVER={shlex.quote(REMOTE_XPRA)} " if "XPRA_SERVER" in os.environ else ""
+    command = f"env {told}{EXACT_TEXT}{REMOTE_PYTHON} -Es {MANAGER} _cluster {action} {key}"
     for line in remote(node, command, json.dumps(request) + "\n", hold=True):
         if not line.startswith("{"):
             continue        # what the user's login scripts print
@@ -419,8 +422,8 @@ def direct(args):
         timeout = f" --timeout={args.timeout}" if args.timeout else ""
         # it writes the display once it is ready, or why it could not start
         said = [line.strip() for line in remote(
-            node, "sh -s", f"setsid nohup {REMOTE_XPRA} start {display} --displayfd=3 --session-name={name}"
-            f"{timeout} -- {shlex.join(args.command)} 3>&1 < /dev/null > /dev/null 2>&1 &\n")]
+            node, "sh -s", f"{EXACT_TEXT}setsid nohup {REMOTE_XPRA} start {display} --displayfd=3"
+            f" --session-name={name}{timeout} -- {shlex.join(args.command)} 3>&1 < /dev/null > /dev/null 2>&1 &\n")]
         ready = [line for line in said if line.isdigit()]
         why = "".join(": " + line.removeprefix("error: ") for line in said if line.startswith("error: "))
         if not ready:
@@ -501,7 +504,7 @@ class Node:
             f"command -v $p > /dev/null || {{ echo no {REMOTE_PYTHON} >&2; exit 1; }}\n"
             f"d=$(mktemp -d /tmp/xpra-bench-XXXXXX) && echo send && head -c {len(source)} > $d/xpra.py &&"
             f" XPRA_SERVER={shlex.quote(REMOTE_XPRA)} XPRA_PORTABLE={shlex.quote(REMOTE_PORTABLE)}"
-            f" XPRA_VGLRUN={shlex.quote(REMOTE_VGLRUN)}"
+            f" XPRA_VGLRUN={shlex.quote(REMOTE_VGLRUN)} {EXACT_TEXT}"
             f" exec $p -Es $d/xpra.py _bench $d\n")
         try:
             self.process.stdin.write(text.encode())

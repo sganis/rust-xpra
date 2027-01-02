@@ -300,7 +300,7 @@ window, and to finish after its last one. `XPRA_DEBUG=1` gives a detailed log. O
 `xpra info`, `xpra detach` and `xpra stop` take one of them, which can be left out if there is only one.
 
 What moves is sent as h264, and as the exact picture once it stops. Everything else is lossless from the start, bar
-large photos.
+large photos. `XPRA_EXACT_TEXT=1` keeps text lossless while it scrolls too, which is slower.
 
 ## System tray
 

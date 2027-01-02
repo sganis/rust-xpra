@@ -36,7 +36,8 @@ Without --xvfb it uses the Xvfb beside xpra, or else the one on $PATH.
 A COMMAND that goes to the background has 60 seconds to open a window, or those of --timeout.
 `detach` disconnects the client and leaves the application running; `stop` ends both.
 Connect to it with: xpra --remote-xpra=PATH/TO/xpra ssh://HOST/DISPLAY
-Set XPRA_DEBUG=1 for a detailed log.";
+Set XPRA_DEBUG=1 for a detailed log, and XPRA_EXACT_TEXT=1 to keep text exact while it scrolls too,
+which is slower.";
 
 struct Logger;
 
