@@ -23,7 +23,8 @@ use log::{LevelFilter, Log, Metadata, Record, error};
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const USAGE: &str = "usage:
-  xpra start [:DISPLAY] [--xvfb=PATH] [--session-name=NAME] [--displayfd=FD] [--] COMMAND [ARGUMENT...]
+  xpra start [:DISPLAY] [--xvfb=PATH] [--session-name=NAME] [--displayfd=FD] [--timeout=SECONDS]
+             [--] COMMAND [ARGUMENT...]
   xpra info|detach|stop [DISPLAY]
   xpra list
   xpra _proxy [DISPLAY]
@@ -32,6 +33,7 @@ const USAGE: &str = "usage:
 until it exits and its windows are gone, and exits with its status.
 Without a DISPLAY it takes a free one, which it writes to --displayfd once it takes connections.
 Without --xvfb it uses the Xvfb beside xpra, or else the one on $PATH.
+A COMMAND that goes to the background has 60 seconds to open a window, or those of --timeout.
 `detach` disconnects the client and leaves the application running; `stop` ends both.
 Connect to it with: xpra --remote-xpra=PATH/TO/xpra ssh://HOST/DISPLAY
 Set XPRA_DEBUG=1 for a detailed log.";
@@ -58,6 +60,8 @@ pub struct Start {
     // what the client shows the session as
     name: String,
     displayfd: Option<i32>,
+    // for the first window, in seconds
+    timeout: Option<u64>,
     command: Vec<String>,
 }
 
@@ -101,6 +105,7 @@ fn parse(args: &[String]) -> Option<Action> {
                 match option.split_once('=')? {
                     ("--xvfb", path) => start.xvfb = Some(path.to_string()),
                     ("--session-name", name) => start.name = name.to_string(),
+                    ("--timeout", seconds) => start.timeout = Some(seconds.parse().ok()?),
                     ("--displayfd", fd) => start.displayfd = Some(fd.parse().ok().filter(|fd| *fd > 2)?),
                     _ => return None,
                 }
@@ -173,12 +178,17 @@ mod tests {
             display: Some(7), command: command(&["xterm", "-e", "vim"]), ..Default::default()
         })));
         assert_eq!(args("start --xvfb=/opt/Xvfb --session-name=x=y --displayfd=5 -- xterm"), Some(Action::Start(Start {
-            display: None, xvfb: Some("/opt/Xvfb".into()), name: "x=y".into(), displayfd: Some(5), command: command(&["xterm"]),
+            xvfb: Some("/opt/Xvfb".into()), name: "x=y".into(), displayfd: Some(5), command: command(&["xterm"]),
+            ..Default::default()
+        })));
+        assert_eq!(args("start --timeout=20 xterm"), Some(Action::Start(Start {
+            timeout: Some(20), command: command(&["xterm"]), ..Default::default()
         })));
         assert_eq!(args("start :7"), None);
         assert_eq!(args("start"), None);
         assert_eq!(args("start :x xterm"), None);
         assert_eq!(args("start :7 --displayfd=1 xterm"), None);
+        assert_eq!(args("start :7 --timeout=long xterm"), None);
         assert_eq!(args("start :7 --unknown xterm"), None);
         assert_eq!(args("start :7 --unknown=1 xterm"), None);
     }

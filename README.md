@@ -278,13 +278,16 @@ plain-text clipboard, over ssh. Nothing else is planned: no audio, printing, fil
 
 ```shell
 cargo build --release      # also needs a C++ compiler and nasm, for h264
-xpra start :7 [--xvfb=PATH] [--session-name=NAME] -- xterm
+xpra start :7 [--xvfb=PATH] [--session-name=NAME] [--timeout=SECONDS] -- xterm
 ```
 
 It runs the application on an `Xvfb` of its own, and is that display's window manager. Without `--xvfb` it uses the
 `Xvfb` beside the program, or else the one on the `PATH`. Without a display it takes a free one, and writes its number to
 `--displayfd=FD` once it takes connections. The application starts with the first client, to draw for the resolution of
-its screen, and gets a D-Bus session and an `XDG_RUNTIME_DIR` of its own. Connect with:
+its screen, and gets a D-Bus session (a snap: the user's) and an `XDG_RUNTIME_DIR` of its own.
+A command that goes to the background has 60 seconds to open a window, or those of `--timeout`, as long as
+something of it still runs.
+Connect with:
 
 ```shell
 xpra --remote-xpra=PATH/TO/xpra ssh://HOST/7

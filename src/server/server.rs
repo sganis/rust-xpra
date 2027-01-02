@@ -39,8 +39,12 @@ use crate::server::wm;
 
 // no window is sent more often than this
 const FRAME: Duration = Duration::from_millis(16);
-// how long an application that went to the background has to open a window or another one, and to end by
-// itself after its last one: VS Code is still saving then, and crashes if its X server goes away
+// how long an application that went to the background, and still runs, has to open its first window, unless
+// told; and how often to look whether it does
+const FIRST: Duration = Duration::from_secs(60);
+const LOOK: Duration = Duration::from_millis(500);
+// and to open another one, or to end by itself, after its last one: VS Code is still saving then, and
+// crashes if its X server goes away
 const GRACE: Duration = Duration::from_secs(5);
 // how long after the end of a process its windows may still be there
 const LINGER: Duration = Duration::from_millis(500);
@@ -121,6 +125,8 @@ pub struct Server {
     // whether there has been a window, and since when there is none
     shown: bool,
     empty: Instant,
+    // how long to wait for the first one
+    first: Duration,
     session: Session,
 }
 
@@ -132,12 +138,17 @@ pub fn run(start: Start, xvfb: &str) -> Result<i32> {
     wait_for_signal(move |signal| {
         let _ = tx.send(Msg::End(128 + signal, SHUTDOWN.into()));
     });
-    let displayfd = start.displayfd.map(session::take_fd);
-    let (session, x) = Session::start(start.display, xvfb)?;
+    let mut displayfd = start.displayfd.map(session::take_fd);
+    // in one write, since who reads it may be gone after the first
+    let mut tell = |line: String| displayfd.take().map_or(Ok(()), |mut file| file.write_all(line.as_bytes()));
+    let (session, x) = Session::start(start.display, xvfb).inspect_err(|e| {
+        let _ = tell(format!("error: {e}\n"));
+    })?;
     let display = session.display;
     let x = Arc::new(x);
     let listener = session.listen()?;
-    let mut server = Server::new(x.clone(), inbox.clone(), session, start.name, start.command)?;
+    let first = start.timeout.map_or(FIRST, Duration::from_secs);
+    let mut server = Server::new(x.clone(), inbox.clone(), session, start.name, start.command, first)?;
     let tx = inbox.clone();
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
@@ -151,9 +162,7 @@ pub fn run(start: Start, xvfb: &str) -> Result<i32> {
         let _ = inbox.send(Msg::XLost);
     });
     info!("display :{display} is ready");
-    if let Some(mut file) = displayfd {
-        writeln!(file, "{display}")?;
-    }
+    tell(format!("{display}\n"))?;
     let (code, reason) = server.run(&messages)?;
     info!("the session ends with status {code}: {reason}");
     if let Some(client) = server.client.take() {
@@ -175,7 +184,7 @@ pub fn survive(result: Result<()>) {
 
 impl Server {
     fn new(x: Arc<RustConnection>, inbox: Sender<Msg>, session: Session, name: String,
-            command: Vec<String>) -> Result<Server> {
+            command: Vec<String>, first: Duration) -> Result<Server> {
         let root = x.setup().roots[0].root;
         x.change_window_attributes(root, &ChangeWindowAttributesAux::new()
             .event_mask(EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY))?.check()?;
@@ -198,7 +207,7 @@ impl Server {
         Ok(Server {
             x, root, atoms, windows: HashMap::new(), keyboard, clipboard, jobs, inbox,
             client: None, waiting: Vec::new(), connections: 0, sequence: 0, origin: (0, 0),
-            video: false, command, dpi: 96, name, exited: None, shown: false, empty: Instant::now(), session,
+            video: false, command, dpi: 96, name, exited: None, shown: false, empty: Instant::now(), first, session,
         })
     }
 
@@ -241,11 +250,13 @@ impl Server {
         if self.windows.values().any(|window| !window.popup) {
             return Err(None);
         }
-        let left = GRACE.saturating_sub(self.empty.elapsed());
+        let left = if self.shown { GRACE } else { self.first }.saturating_sub(self.empty.elapsed());
+        let gone = code == 0 && !self.shown && !self.session.in_use();
         match code {
-            0 if self.empty >= since && !left.is_zero() => Err(Some(left)),
+            0 if gone => Ok((1, "error: the application ended without opening a window".into())),
+            0 if self.empty >= since && !left.is_zero() => Err(Some(if self.shown { left } else { left.min(LOOK) })),
             0 if self.shown => Ok((0, SHUTDOWN.into())),
-            0 => Ok((1, "error: the application ended without opening a window".into())),
+            0 => Ok((1, format!("error: the application opened no window in {} seconds", self.first.as_secs()))),
             _ => Ok((code, format!("error: the application ended with status {code}"))),
         }
     }
@@ -426,7 +437,11 @@ impl Server {
         let window = Window::new(&self.x, id, popup)?;
         self.announce(&window)?;
         self.windows.insert(id, window);
-        self.shown |= !popup;
+        if !popup && !self.shown {
+            self.shown = true;
+            // it was only to know whether to wait, and we would have to clear up after each of them
+            session::adopt(false);
+        }
         if popup {
             self.x.shape_select_input(id, true)?;
             self.surround(id)?;

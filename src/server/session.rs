@@ -7,7 +7,7 @@ use std::os::fd::{AsFd, AsRawFd, FromRawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -142,6 +142,28 @@ fn start_bus(environment: &[(&str, String)]) -> Result<(Child, String)> {
     Ok((bus, address.trim().to_string()))
 }
 
+// An application that snapd starts, which only works on the user's own bus: systemd is there.
+fn is_snap(program: &str, snaps: &Path) -> bool {
+    Path::new(program).file_name().is_some_and(|name| snaps.join(name).exists())
+}
+
+// Whether the processes that what we start leaves behind become ours, and not those of init.
+pub fn adopt(on: bool) {
+    unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, libc::c_ulong::from(on)); }
+}
+
+// Our own processes, without those that have ended.
+fn children() -> impl Iterator<Item = u32> {
+    let us = std::process::id().to_string();
+    fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(move |entry| {
+        let pid = entry.file_name().to_str()?.parse().ok()?;
+        let stat = fs::read_to_string(entry.path().join("stat")).ok()?;
+        // after its name, which can have anything in it
+        let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+        (fields.next()? != "Z" && fields.next()? == us).then_some(pid)
+    })
+}
+
 // Dropping it takes the X server down and removes the directory.
 pub struct Session {
     pub display: u32,
@@ -228,6 +250,12 @@ impl Session {
         Ok(UnixListener::bind(socket)?)
     }
 
+    // Whether anything of the application still runs, also what it left in the background.
+    pub fn in_use(&self) -> bool {
+        let bus = self.bus.as_ref().map(Child::id);
+        children().any(|pid| pid != self.xvfb.id() && Some(pid) != bus)
+    }
+
     fn runtime(&self) -> PathBuf {
         self.dir.join("runtime")
     }
@@ -258,12 +286,14 @@ impl Session {
         private_dir(&runtime)?;
         let shared = environment.len();
         environment.push(("XDG_RUNTIME_DIR", runtime.display().to_string()));
-        match start_bus(&environment) {
-            Ok((bus, address)) => {
+        let own = !is_snap(&command[0], Path::new("/snap/bin"));
+        match own.then(|| start_bus(&environment)) {
+            None => {}
+            Some(Ok((bus, address))) => {
                 self.bus = Some(bus);
                 environment.push(("DBUS_SESSION_BUS_ADDRESS", address));
             }
-            Err(e) => {
+            Some(Err(e)) => {
                 warn!("no session bus for the application: dbus-daemon: {e}");
                 environment.truncate(shared);
             }
@@ -271,6 +301,7 @@ impl Session {
         let mut child = Command::new(&command[0]);
         child.args(&command[1..]).envs(environment);
         hear_signals(&mut child);
+        adopt(true);
         child.spawn()
             .map_err(|e| format!("cannot run {}: {e}", command[0]).into())
     }
@@ -370,6 +401,22 @@ mod tests {
     }
 
     #[test]
+    fn what_was_left_in_the_background_is_ours_until_it_ends() {
+        adopt(true);
+        // the shell ends at once, and what it started goes on
+        let shell = Command::new("sh").args(["-c", "sleep 30 > /dev/null 2>&1 & echo $!"]).output().unwrap();
+        adopt(false);
+        let left: u32 = String::from_utf8(shell.stdout).unwrap().trim().parse().unwrap();
+        assert!(children().any(|pid| pid == left));
+        unsafe { libc::kill(left as i32, libc::SIGKILL); }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while children().any(|pid| pid == left) {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
     fn a_directory_others_can_enter_is_refused() {
         let dir = std::env::temp_dir().join(format!("xpra-server-test-{}", std::process::id()));
         private_dir(&dir).unwrap();
@@ -378,6 +425,16 @@ mod tests {
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(private_dir(&dir).is_err());
         fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_snap_is_known_by_its_name() {
+        let snaps = std::env::temp_dir().join(format!("xpra-server-test-snap-{}", std::process::id()));
+        fs::create_dir(&snaps).unwrap();
+        fs::write(snaps.join("firefox"), "").unwrap();
+        let found = ["firefox", "/usr/bin/firefox", "xterm", "/", ""].map(|program| is_snap(program, &snaps));
+        fs::remove_dir_all(&snaps).unwrap();
+        assert_eq!(found, [true, true, false, false, false]);
     }
 
     #[test]
