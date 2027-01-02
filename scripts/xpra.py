@@ -32,7 +32,7 @@ in ~/src/rust-xpra-server on the node. Variables change them, and the rest:
   XPRA_HOST       the login host, where qsub is (fedora)
   XPRA_NODE       the node, where --node is left out (none); list, attach, detach and stop are
                   then for the node, not for the cluster
-  XPRA_USER       the user there (the one of this PC)
+  XPRA_USER       the user there (the one of this PC, in lower case)
   XPRA_PROXY      a ProxyCommand, for hosts that are only reached through something
   XPRA_SSH        ssh.exe (that of Windows, or the one on the PATH)
   XPRA_CLIENT     xpra.exe (beside this file, in ../target/release or on the PATH)
@@ -90,7 +90,7 @@ def there(name, default):
 
 HOST = setting("HOST", "fedora")
 NODE = setting("NODE", None)
-USER = setting("USER", os.environ.get("USERNAME", ""))
+USER = setting("USER", os.environ.get("USERNAME", "").lower())      # Windows says San, Linux san
 PROXY = setting("PROXY", "")
 MANAGER = there("MANAGER", f"{CHECKOUT}/scripts/xpra.py")
 REMOTE_XPRA = there("SERVER", f"{CHECKOUT}/target/release/xpra")    # with an Xvfb beside it
@@ -498,12 +498,17 @@ class Node:
             f"p=$(readlink -f \"$(command -v {REMOTE_PORTABLE})\"); p=${{p%/*}}/python3\n"
             f"[ -x \"$p\" ] || p={REMOTE_PYTHON}\n"
             f"command -v $p > /dev/null || {{ echo no {REMOTE_PYTHON} >&2; exit 1; }}\n"
-            f"d=$(mktemp -d /tmp/xpra-bench-XXXXXX) && head -c {len(source)} > $d/xpra.py &&"
+            f"d=$(mktemp -d /tmp/xpra-bench-XXXXXX) && echo send && head -c {len(source)} > $d/xpra.py &&"
             f" XPRA_SERVER={shlex.quote(REMOTE_XPRA)} XPRA_PORTABLE={shlex.quote(REMOTE_PORTABLE)}"
             f" XPRA_VGLRUN={shlex.quote(REMOTE_VGLRUN)}"
             f" exec $p -Es $d/xpra.py _bench $d\n")
         try:
-            self.process.stdin.write(text.encode() + source)
+            self.process.stdin.write(text.encode())
+            self.process.stdin.flush()
+            # dash, the sh of Debian and Ubuntu, reads ahead: it would take the start of the file
+            while self.process.stdout.readline() not in (b"send\n", b""):
+                pass
+            self.process.stdin.write(source)
         except OSError:
             pass            # ssh ended already; the first question says why
 
