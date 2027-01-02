@@ -10,9 +10,8 @@ use yuv::{
 
 use crate::server::Result;
 
-// The same settings as xpra's own encoder, but for the kind of picture. A fixed quality: when the
-// network cannot keep up it is the number of frames that goes down (`FRAMES` in server.rs), not the
-// picture.
+// The same settings as xpra's own encoder, but for text. A fixed quality: when the network cannot
+// keep up it is the number of frames that goes down (`FRAMES` in server.rs), not the picture.
 const QP: i32 = 29;
 const THREADS: u16 = 2;
 
@@ -33,8 +32,9 @@ fn check(what: &str, status: i32) -> Result<()> {
 }
 
 impl Stream {
-    // `w` and `h` are even.
-    pub fn new(w: usize, h: usize) -> Result<Stream> {
+    // `w` and `h` are even. For `text` it looks for what has scrolled, or else every step of a page is
+    // sent in full. Anything else that changes a lot takes longer that way.
+    pub fn new(w: usize, h: usize, text: bool) -> Result<Stream> {
         let mut encoder = null_mut();
         // SAFETY: openh264 fills in the encoder, whose methods then take it as their first argument
         unsafe {
@@ -45,10 +45,9 @@ impl Stream {
             let api = &**encoder;
             let mut params: SEncParamExt = std::mem::zeroed();
             check("defaults", api.GetDefaultParams.ok_or("no defaults")?(encoder, &mut params))?;
-            // looks for what has scrolled, or else every step of a page of text is sent in full
-            params.iUsageType = SCREEN_CONTENT_REAL_TIME;
-            // which it cannot do along with that, and says so
-            params.bEnableAdaptiveQuant = false;
+            params.iUsageType = if text { SCREEN_CONTENT_REAL_TIME } else { CAMERA_VIDEO_REAL_TIME };
+            // text cannot have it, and it says so
+            params.bEnableAdaptiveQuant &= !text;
             params.iPicWidth = w as i32;
             params.iPicHeight = h as i32;
             params.fMaxFrameRate = 30.0;
@@ -131,7 +130,7 @@ mod tests {
 
     #[test]
     fn a_stream_starts_with_its_parameters_and_goes_on_with_small_frames() {
-        let mut stream = Stream::new(640, 482).unwrap();
+        let mut stream = Stream::new(640, 482, false).unwrap();
         let first = stream.encode(&picture(640, 482, 0)).unwrap();
         let second = stream.encode(&picture(640, 482, 2)).unwrap();
         // a sequence parameter set, then a slice that depends on what came before it
@@ -150,7 +149,7 @@ mod tests {
                 [if (noise ^ noise >> 15).wrapping_mul(0x85EB_CA77) >> 30 == 0 { 220 } else { 30 }; 4]
             }).collect()
         };
-        let mut stream = Stream::new(640, 480).unwrap();
+        let mut stream = Stream::new(640, 480, true).unwrap();
         let first = stream.encode(&page(0)).unwrap();
         let second = stream.encode(&page(40)).unwrap();
         assert!(second.len() * 4 < first.len(), "{} after {}", second.len(), first.len());
@@ -158,6 +157,6 @@ mod tests {
 
     #[test]
     fn an_area_that_is_too_large_is_an_error() {
-        assert!(Stream::new(8192, 4096).is_err());
+        assert!(Stream::new(8192, 4096, false).is_err());
     }
 }

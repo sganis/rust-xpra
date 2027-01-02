@@ -44,6 +44,7 @@ pub struct Job {
 struct Video {
     client: u64,
     area: Rect,
+    text: bool,
     // none when the area cannot be encoded
     stream: Option<Stream>,
 }
@@ -123,9 +124,10 @@ impl Encoder {
         if area.size() <= SMALL {
             return ("webp", None, webp(pixels, w, h));
         }
-        let exact = job.lossless || few_colours(pixels) && (!job.moving || self.exact_text && is_text(pixels, w));
+        let text = few_colours(pixels) && (!job.moving || is_text(pixels, w));
+        let exact = job.lossless || text && (!job.moving || self.exact_text);
         if job.moving && !exact && area.is_even() {
-            if let Some(stream) = self.stream(job, area) {
+            if let Some(stream) = self.stream(job, area, text) {
                 return ("h264", Some(stream.frames), stream.encode(pixels));
             }
         } else {
@@ -138,16 +140,18 @@ impl Encoder {
         }
     }
 
-    // The video this window is showing, a new one if it is not of the same area for the same client.
-    fn stream(&mut self, job: &Job, area: Rect) -> Option<&mut Stream> {
-        let current = self.videos.get(&job.wid).is_some_and(|v| v.client == job.client && v.area == area);
+    // The video this window is showing, a new one if it is not of the same area for the same client, or
+    // if it was of text and no longer is.
+    fn stream(&mut self, job: &Job, area: Rect, text: bool) -> Option<&mut Stream> {
+        let same = |v: &Video| v.client == job.client && v.area == area && v.text == text;
+        let current = self.videos.get(&job.wid).is_some_and(same);
         if !current {
             // has the client start over with its decoder too
             let _ = job.out.send(encode(&json!(["window-eos", job.wid]), None));
-            let stream = Stream::new(area.w as usize, area.h as usize)
+            let stream = Stream::new(area.w as usize, area.h as usize, text)
                 .inspect_err(|e| warn!("no video for {area:?}: {e}"))
                 .ok();
-            self.videos.insert(job.wid, Video { client: job.client, area, stream });
+            self.videos.insert(job.wid, Video { client: job.client, area, text, stream });
         }
         self.videos.get_mut(&job.wid)?.stream.as_mut()
     }
