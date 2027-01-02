@@ -4,6 +4,7 @@
 // Everything that happens arrives as a `Msg` on one channel and is handled on this one thread.
 // The threads behind the channel only wait: for the X server, for the client, for the encoder.
 use std::collections::HashMap;
+use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
@@ -26,20 +27,25 @@ use x11rb::rust_connection::{ReplyError, ReplyOrIdError, RustConnection};
 use x11rb::wrapper::ConnectionExt as _;
 use xpra::net::packet::Packet;
 
-use crate::server::Result;
+use crate::server::{Result, Start, session};
 use crate::server::clipboard::Clipboard;
 use crate::server::cursor::{self, cursor_packet};
 use crate::server::encode::{self, Job, Work};
 use crate::server::key::Keyboard;
 use crate::server::peer::Peer;
-use crate::server::session::{Session, resources};
+use crate::server::session::{Session, resources, wait_for_signal};
 use crate::server::window::{Capture, Slot, Window, metadata, title};
 use crate::server::wm;
 
 // no window is sent more often than this
 const FRAME: Duration = Duration::from_millis(16);
+// how long an application that went to the background has to open a window, or another one
+const GRACE: Duration = Duration::from_secs(5);
 // frames on their way to the client: more than this would only add delay
 const FRAMES: usize = 2;
+
+// what a client takes for a normal end: it reports anything with an "error" in it
+pub const SHUTDOWN: &str = "server shutdown";
 
 pub enum Msg {
     X(Event),
@@ -49,7 +55,10 @@ pub enum Msg {
     Gone(u64),
     // and for a window that moves, whether that is text, which is not sent as video
     Encoded { wid: u32, slot: Slot, lossy: bool, text: Option<bool> },
+    // the application, with its status
     Exited(i32),
+    // the session is to end: with what status, and what to tell the client
+    End(i32, String),
 }
 
 x11rb::atom_manager! {
@@ -101,17 +110,30 @@ pub struct Server {
     // what to run once there is a client, and the resolution of the screen it was started for
     pub command: Vec<String>,
     pub dpi: u32,
+    // what the client shows the session as
+    pub name: String,
+    // the status the application ended with, and whether it had opened a window by then
+    exited: Option<(i32, bool)>,
+    // whether there has been a window, and since when there is none
+    shown: bool,
+    empty: Instant,
     session: Session,
 }
 
-// Run `command` on a new display until it exits, and return its exit status. It starts with the
-// first client, since most applications only ask once what screen they are drawing for.
-pub fn run(display: u32, xvfb: &str, command: &[String]) -> Result<i32> {
-    let (session, x) = Session::start(display, xvfb)?;
-    let x = Arc::new(x);
+// Run the command on a new display until it exits and its windows are gone, and return its exit status. It
+// starts with the first client, since most applications only ask once what screen they are drawing for.
+pub fn run(start: Start, xvfb: &str) -> Result<i32> {
     let (inbox, messages) = channel();
+    let tx = inbox.clone();
+    wait_for_signal(move |signal| {
+        let _ = tx.send(Msg::End(128 + signal, SHUTDOWN.into()));
+    });
+    let displayfd = start.displayfd.map(session::take_fd);
+    let (session, x) = Session::start(start.display, xvfb)?;
+    let display = session.display;
+    let x = Arc::new(x);
     let listener = session.listen()?;
-    let mut server = Server::new(x.clone(), inbox.clone(), session, command.to_vec())?;
+    let mut server = Server::new(x.clone(), inbox.clone(), session, start.name, start.command)?;
     let tx = inbox.clone();
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
@@ -125,10 +147,13 @@ pub fn run(display: u32, xvfb: &str, command: &[String]) -> Result<i32> {
         let _ = inbox.send(Msg::XLost);
     });
     info!("display :{display} is ready");
-    let code = server.run(&messages)?;
-    info!("the application exited with status {code}");
+    if let Some(mut file) = displayfd {
+        writeln!(file, "{display}")?;
+    }
+    let (code, reason) = server.run(&messages)?;
+    info!("the session ends with status {code}: {reason}");
     if let Some(client) = server.client.take() {
-        let _ = client.close("server shutdown").join();
+        let _ = client.close(&reason).join();
     }
     Ok(code)
 }
@@ -145,7 +170,8 @@ pub fn survive(result: Result<()>) {
 }
 
 impl Server {
-    fn new(x: Arc<RustConnection>, inbox: Sender<Msg>, session: Session, command: Vec<String>) -> Result<Server> {
+    fn new(x: Arc<RustConnection>, inbox: Sender<Msg>, session: Session, name: String,
+            command: Vec<String>) -> Result<Server> {
         let root = x.setup().roots[0].root;
         x.change_window_attributes(root, &ChangeWindowAttributesAux::new()
             .event_mask(EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY))?.check()?;
@@ -168,7 +194,7 @@ impl Server {
         Ok(Server {
             x, root, atoms, windows: HashMap::new(), keyboard, clipboard, jobs, inbox,
             client: None, waiting: Vec::new(), connections: 0, sequence: 0, origin: (0, 0),
-            video: false, command, dpi: 96, session,
+            video: false, command, dpi: 96, name, exited: None, shown: false, empty: Instant::now(), session,
         })
     }
 
@@ -195,15 +221,38 @@ impl Server {
             }
             Err(e) => {
                 error!("{e}");
-                inbox.send(Msg::Exited(1))?;
+                inbox.send(Msg::End(127, format!("error: {e}")))?;
             }
         }
         Ok(())
     }
 
-    fn run(&mut self, messages: &Receiver<Msg>) -> Result<i32> {
+    // Whether the application is over, as the status to end with and what to tell the client, or else how
+    // long until that has to be looked at again. One that goes to the background, as editors do, has
+    // exited before its first window shows: it is over once it has had none for a while.
+    fn over(&self) -> std::result::Result<(i32, String), Option<Duration>> {
+        let Some((code, shown)) = self.exited else {
+            return Err(None);
+        };
+        if self.windows.values().any(|window| !window.popup) {
+            return Err(None);
+        }
+        let left = GRACE.saturating_sub(self.empty.elapsed());
+        match code {
+            0 if !shown && !left.is_zero() => Err(Some(left)),
+            0 if self.shown => Ok((0, SHUTDOWN.into())),
+            0 => Ok((1, "error: the application ended without opening a window".into())),
+            _ => Ok((code, format!("error: the application ended with status {code}"))),
+        }
+    }
+
+    fn run(&mut self, messages: &Receiver<Msg>) -> Result<(i32, String)> {
         loop {
-            let wait = self.paint()?;
+            let over = match self.over() {
+                Ok(end) => return Ok(end),
+                Err(left) => left,
+            };
+            let wait = self.paint()?.into_iter().chain(over).min();
             self.x.flush()?;
             let first = match wait {
                 None => messages.recv()?,
@@ -222,7 +271,11 @@ impl Server {
                     Msg::Packet(id, packet) => self.packet(id, &packet),
                     Msg::Gone(id) => self.gone(id),
                     Msg::Encoded { wid, slot, lossy, text } => self.encoded(wid, slot, lossy, text),
-                    Msg::Exited(code) => return Ok(code),
+                    Msg::Exited(code) => {
+                        (self.exited, self.empty) = (Some((code, self.shown)), Instant::now());
+                        Ok(())
+                    }
+                    Msg::End(code, reason) => return Ok((code, reason)),
                 };
                 survive(result);
             }
@@ -303,6 +356,7 @@ impl Server {
                 if let Some(window) = self.windows.remove(&window) {
                     self.send(json!(["window-destroy", window.id]));
                     self.jobs.send(Work::Forget(window.id))?;
+                    self.empty = Instant::now();
                     window.free(&self.x)?;
                 }
             }
@@ -362,6 +416,7 @@ impl Server {
         let window = Window::new(&self.x, id, popup)?;
         self.announce(&window)?;
         self.windows.insert(id, window);
+        self.shown |= !popup;
         if popup {
             self.x.shape_select_input(id, true)?;
             self.surround(id)?;

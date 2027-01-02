@@ -20,11 +20,19 @@ rust\-xpra \- Xpra client written in Rust
 .B \-\-version
 .br
 .B rust\-xpra start
-.BI : DISPLAY
+.RB [ :\c
+.IR DISPLAY ]
 .RB [ \-\-xvfb=\c
 .IR PATH ]
+.RB [ \-\-session\-name=\c
+.IR NAME ]
 .RB [ \-\- ]
 .IR COMMAND " [" ARGUMENT ...]
+.br
+.B rust\-xpra info\fR|\fBdetach\fR|\fBstop
+.RI [ DISPLAY ]
+.br
+.B rust\-xpra list
 .SH DESCRIPTION
 .B rust\-xpra
 connects to an

@@ -278,18 +278,22 @@ plain-text clipboard, over ssh. Nothing else is planned: no audio, printing, fil
 
 ```shell
 cargo build --release      # also needs a C++ compiler and nasm, for h264
-xpra start :7 [--xvfb=PATH] -- xterm
+xpra start :7 [--xvfb=PATH] [--session-name=NAME] -- xterm
 ```
 
 It runs the application on an `Xvfb` of its own, and is that display's window manager. Without `--xvfb` it uses the
-`Xvfb` beside the program, or else the one on the `PATH`. It stays in the foreground, and exits with the application's
-exit status. The application starts with the first client, to draw for the resolution of its screen. Connect with:
+`Xvfb` beside the program, or else the one on the `PATH`. Without a display it takes a free one, and writes its number to
+`--displayfd=FD` once it takes connections. The application starts with the first client, to draw for the resolution of
+its screen, and gets a D-Bus session and an `XDG_RUNTIME_DIR` of its own. Connect with:
 
 ```shell
 xpra --remote-xpra=PATH/TO/xpra ssh://HOST/7
 ```
 
-A new connection replaces the previous one, and the session goes on without any. `XPRA_DEBUG=1` gives a detailed log.
+A new connection replaces the previous one, and the session goes on without any. It ends when the application has exited
+and its windows are gone, with the exit status of the application; one that goes to the background has 5 seconds to open a
+window. `XPRA_DEBUG=1` gives a detailed log. On the same host, `xpra list` has the displays of your sessions, and
+`xpra info`, `xpra detach` and `xpra stop` take one of them, which can be left out if there is only one.
 
 What moves is sent as h264, and as the exact picture once it stops. Everything else is lossless from the start, bar
 large photos.

@@ -7,7 +7,7 @@ use serde_json::json;
 use x11rb::properties::WmHints;
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::xtest::ConnectionExt as _;
-use xpra::net::packet::{Packet, yaml_hash, yaml_hash_strings, yaml_i32, yaml_u32, yaml_u64};
+use xpra::net::packet::{Packet, yaml_hash, yaml_hash_strings, yaml_i32, yaml_str, yaml_u32, yaml_u64};
 use yaml_rust2::Yaml;
 
 use crate::server::Result;
@@ -74,7 +74,10 @@ impl Server {
         if let Some(i) = self.waiting.iter().position(|peer| peer.id == id) {
             if kind == "hello" && fields.len() > 1 {
                 let peer = self.waiting.swap_remove(i);
-                return self.hello(peer, &fields[1]);
+                return match yaml_hash(&fields[1], "request") {
+                    Some(request) => self.answer(peer, &yaml_str(request)),
+                    None => self.hello(peer, &fields[1]),
+                };
             }
             return Ok(());
         }
@@ -150,7 +153,7 @@ impl Server {
         self.launch()?;
         self.video = decodes_video(hello);
         self.send(json!(["hello", {
-            "version": env!("CARGO_PKG_VERSION"), "protocol-version": [8, 0], "ping": PING,
+            "version": env!("CARGO_PKG_VERSION"), "protocol-version": [8, 0], "ping": PING, "session_name": self.name,
             "display": { "screen-dpi": self.dpi }, "clipboard": { "enabled": true, "selections": ["CLIPBOARD"] },
         }]));
         self.send(json!(["startup-complete"]));

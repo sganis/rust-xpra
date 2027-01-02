@@ -91,7 +91,9 @@ ssl:// and wss:// verify the server's certificate chain and hostname against the
 system trust store, or against the certificate given with --verify-tls.
 
 Server, on Linux only, for the windows of one application over ssh:
-  start :DISPLAY [--xvfb=PATH] [--] COMMAND [ARGUMENT...]
+  start [:DISPLAY] [--xvfb=PATH] [--session-name=NAME] [--] COMMAND [ARGUMENT...]
+  info|detach|stop [DISPLAY]
+  list
 
 Options:
   -h, --help                          show this help and exit

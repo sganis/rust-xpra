@@ -2,6 +2,7 @@
 // A minimal xpra server: it shows the windows of one application, over ssh, and nothing else.
 mod client;
 mod clipboard;
+mod control;
 mod cursor;
 mod encode;
 mod icon;
@@ -22,12 +23,16 @@ use log::{LevelFilter, Log, Metadata, Record, error};
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const USAGE: &str = "usage:
-  xpra start :DISPLAY [--xvfb=PATH] [--] COMMAND [ARGUMENT...]
+  xpra start [:DISPLAY] [--xvfb=PATH] [--session-name=NAME] [--displayfd=FD] [--] COMMAND [ARGUMENT...]
+  xpra info|detach|stop [DISPLAY]
+  xpra list
   xpra _proxy [DISPLAY]
 
 `start` runs COMMAND when the first client connects, to draw for the resolution of its screen,
-until it exits, and exits with its status.
+until it exits and its windows are gone, and exits with its status.
+Without a DISPLAY it takes a free one, which it writes to --displayfd once it takes connections.
 Without --xvfb it uses the Xvfb beside xpra, or else the one on $PATH.
+`detach` disconnects the client and leaves the application running; `stop` ends both.
 Connect to it with: xpra --remote-xpra=PATH/TO/xpra ssh://HOST/DISPLAY
 Set XPRA_DEBUG=1 for a detailed log.";
 
@@ -46,9 +51,21 @@ impl Log for Logger {
     fn flush(&self) {}
 }
 
+#[derive(Debug, Default, PartialEq)]
+pub struct Start {
+    display: Option<u32>,
+    xvfb: Option<String>,
+    // what the client shows the session as
+    name: String,
+    displayfd: Option<i32>,
+    command: Vec<String>,
+}
+
 #[derive(Debug, PartialEq)]
 enum Action {
-    Start { display: u32, xvfb: Option<String>, command: Vec<String> },
+    Start(Start),
+    Ask { request: String, display: Option<u32> },
+    List,
     Proxy { display: Option<u32> },
 }
 
@@ -59,24 +76,37 @@ fn parse_display(arg: &str) -> Option<u32> {
 fn parse(args: &[String]) -> Option<Action> {
     let (action, mut rest) = args.split_first()?;
     match action.as_str() {
-        "_proxy" => match rest {
-            [] => Some(Action::Proxy { display: None }),
-            [display] => Some(Action::Proxy { display: Some(parse_display(display)?) }),
-            _ => None,
-        },
+        "_proxy" | "info" | "detach" | "stop" => {
+            let display = match rest {
+                [] => None,
+                [display] => Some(parse_display(display)?),
+                _ => return None,
+            };
+            Some(match action.as_str() {
+                "_proxy" => Action::Proxy { display },
+                request => Action::Ask { request: request.to_string(), display },
+            })
+        }
+        "list" => rest.is_empty().then_some(Action::List),
         "start" => {
-            let display = parse_display(rest.first()?)?;
-            rest = &rest[1..];
-            let mut xvfb = None;
+            let mut start = Start { display: rest.first().and_then(|arg| parse_display(arg)), ..Default::default() };
+            if start.display.is_some() {
+                rest = &rest[1..];
+            }
             while let Some(option) = rest.first().filter(|arg| arg.starts_with("--")) {
                 rest = &rest[1..];
                 if option == "--" {
                     break;
                 }
-                xvfb = Some(option.strip_prefix("--xvfb=")?.to_string());
+                match option.split_once('=')? {
+                    ("--xvfb", path) => start.xvfb = Some(path.to_string()),
+                    ("--session-name", name) => start.name = name.to_string(),
+                    ("--displayfd", fd) => start.displayfd = Some(fd.parse().ok().filter(|fd| *fd > 2)?),
+                    _ => return None,
+                }
             }
-            let command = rest.to_vec();
-            (!command.is_empty()).then_some(Action::Start { display, xvfb, command })
+            start.command = rest.to_vec();
+            (!rest.is_empty() && !rest[0].starts_with(':')).then_some(Action::Start(start))
         }
         _ => None,
     }
@@ -91,18 +121,25 @@ fn find_xvfb(program: &Path) -> String {
 /// Runs the server, which has its own options and its own log: standard output carries the protocol.
 /// Returns its exit status, or nothing if this command line is for the client.
 pub fn main(args: &[String]) -> Option<i32> {
-    if !matches!(args.first()?.as_str(), "start" | "_proxy") {
+    if !matches!(args.first()?.as_str(), "start" | "info" | "detach" | "stop" | "list" | "_proxy") {
         return None;
     }
     let debug = std::env::var_os("XPRA_DEBUG").is_some();
     log::set_max_level(if debug { LevelFilter::Debug } else { LevelFilter::Info });
     let _ = log::set_logger(&Logger);
     let result = match parse(args) {
-        Some(Action::Start { display, xvfb, command }) => {
-            let xvfb = xvfb.unwrap_or_else(|| find_xvfb(&std::env::current_exe().unwrap_or_default()));
-            server::run(display, &xvfb, &command)
+        Some(Action::Start(start)) => {
+            let xvfb = start.xvfb.clone().unwrap_or_else(|| find_xvfb(&std::env::current_exe().unwrap_or_default()));
+            server::run(start, &xvfb)
         }
         Some(Action::Proxy { display }) => session::proxy(display).map(|()| 0),
+        Some(Action::Ask { request, display }) => control::ask(&request, display).map(|()| 0),
+        Some(Action::List) => {
+            for (display, _) in session::live() {
+                println!(":{display}");
+            }
+            Ok(0)
+        }
         None => {
             eprintln!("{USAGE}");
             Ok(2)
@@ -116,7 +153,7 @@ pub fn main(args: &[String]) -> Option<i32> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, find_xvfb, main, parse};
+    use super::{Action, Start, find_xvfb, main, parse};
 
     fn args(line: &str) -> Option<Action> {
         parse(&line.split_whitespace().map(String::from).collect::<Vec<_>>())
@@ -132,15 +169,18 @@ mod tests {
     #[test]
     fn start_takes_a_display_and_a_command() {
         let command = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
-        assert_eq!(args("start :7 xterm -e vim"), Some(Action::Start {
-            display: 7, xvfb: None, command: command(&["xterm", "-e", "vim"]),
-        }));
-        assert_eq!(args("start :7 --xvfb=/opt/Xvfb -- xterm"), Some(Action::Start {
-            display: 7, xvfb: Some("/opt/Xvfb".into()), command: command(&["xterm"]),
-        }));
+        assert_eq!(args("start :7 xterm -e vim"), Some(Action::Start(Start {
+            display: Some(7), command: command(&["xterm", "-e", "vim"]), ..Default::default()
+        })));
+        assert_eq!(args("start --xvfb=/opt/Xvfb --session-name=x=y --displayfd=5 -- xterm"), Some(Action::Start(Start {
+            display: None, xvfb: Some("/opt/Xvfb".into()), name: "x=y".into(), displayfd: Some(5), command: command(&["xterm"]),
+        })));
         assert_eq!(args("start :7"), None);
-        assert_eq!(args("start xterm"), None);
+        assert_eq!(args("start"), None);
+        assert_eq!(args("start :x xterm"), None);
+        assert_eq!(args("start :7 --displayfd=1 xterm"), None);
         assert_eq!(args("start :7 --unknown xterm"), None);
+        assert_eq!(args("start :7 --unknown=1 xterm"), None);
     }
 
     #[test]
@@ -161,5 +201,14 @@ mod tests {
         assert_eq!(args("_proxy 7"), Some(Action::Proxy { display: Some(7) }));
         assert_eq!(args("_proxy :7"), Some(Action::Proxy { display: Some(7) }));
         assert_eq!(args("_proxy x"), None);
+    }
+
+    #[test]
+    fn a_question_is_for_one_session_and_the_list_for_all() {
+        assert_eq!(args("stop :7"), Some(Action::Ask { request: "stop".into(), display: Some(7) }));
+        assert_eq!(args("info"), Some(Action::Ask { request: "info".into(), display: None }));
+        assert_eq!(args("info :7 :8"), None);
+        assert_eq!(args("list"), Some(Action::List));
+        assert_eq!(args("list :7"), None);
     }
 }

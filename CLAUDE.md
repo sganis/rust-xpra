@@ -796,7 +796,12 @@ The crate has both a library part (`xpra`, `src/lib.rs`) and a binary (`src/main
   `_proxy` carries the protocol on standard output, so the server logs to standard error. `README.md` has its use.
   - `server.rs` is the session: everything arrives as a `Msg` on one channel and is handled on one thread. The
     others only wait, for the X server, the client (`peer.rs`) and the encoder (`encode.rs`, `video.rs` for h264).
-  - `session.rs` has the private directory, the `Xvfb` and the `_proxy` that joins an ssh connection to the socket.
+  - `session.rs` has the private directory, the `Xvfb`, the D-Bus and the `_proxy` that joins an ssh connection to the
+    socket. The application gets its own `XDG_RUNTIME_DIR` along with its own bus: in the user's, the desktop portal cannot
+    mount what another one has mounted there, and GTK waits 25 seconds for it before it opens a window. The lock on the
+    directory is what keeps two sessions that choose a display at the same moment from getting the same one.
+  - `control.rs` is `info`, `detach` and `stop`, which are a `request` in the hello. A session lasts as long as its
+    windows, not its command: many applications (gnome-terminal, Sublime Text) leave another process behind and exit.
   - `client.rs` is what the client asks for, `window.rs` what it is told of a window, and `wm.rs` what the application
     expects of a window manager. `screen.rs` has the application draw for the client's resolution.
   - `opt-level` is 3 because of it: `"z"` also applies to the C of the codecs.
