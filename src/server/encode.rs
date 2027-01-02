@@ -161,24 +161,30 @@ fn few_colours(pixels: &[u8]) -> bool {
     })
 }
 
-// Text is thin: nearly every pixel that is not background has a different one beside it. A simple
-// 3D model may have as few colours, but it fills whole areas with them, and then h264 shows it just
-// as well with a fraction of the data.
+// Text is thin: nearly every pixel that is not background has a different one beside it, which often
+// is the background. A simple 3D model may have as few colours, but it fills whole areas with them. In
+// a map of 256 colours, as of a seismic section, every pixel may have another one, but there is no
+// background between them. h264 shows both just as well with a fraction of the data.
 fn is_text(pixels: &[u8], w: usize) -> bool {
     let h = pixels.len() / (w * 4);
+    let rows = || {
+        let some = pixels.chunks_exact(w * 4).skip(h / ROWS / 2).step_by((h / ROWS).max(1));
+        some.map(|row| row.chunks_exact(4).map(|pixel| &pixel[..3]))
+    };
     let mut colours: HashMap<&[u8], usize> = HashMap::new();
-    let (mut count, mut edges) = (0, 0);
-    for row in pixels.chunks_exact(w * 4).skip(h / ROWS / 2).step_by((h / ROWS).max(1)) {
-        let mut previous = &row[..3];
-        for pixel in row.chunks_exact(4).map(|pixel| &pixel[..3]) {
-            *colours.entry(pixel).or_default() += 1;
-            count += 1;
-            edges += (pixel != previous) as usize;
-            previous = pixel;
+    for pixel in rows().flatten() {
+        *colours.entry(pixel).or_default() += 1;
+    }
+    let count: usize = colours.values().sum();
+    let (background, size) = colours.into_iter().max_by_key(|&(_, size)| size).unwrap_or_default();
+    let (mut edges, mut beside_it) = (0, 0);
+    for row in rows() {
+        for (a, b) in row.clone().zip(row.skip(1)).filter(|(a, b)| a != b) {
+            edges += 1;
+            beside_it += (a == background || b == background) as usize;
         }
     }
-    let background = colours.into_values().max().unwrap_or(0);
-    edges * 2 >= count - background
+    edges * 2 >= count - size && beside_it * 5 >= count - size
 }
 
 fn new_jpeg() -> Result<Compressor> {
@@ -253,6 +259,20 @@ mod tests {
         assert!(!is_text(&paint(|x, y| (100..300).contains(&x) && (50..250).contains(&y)), 400));
         // a blank page
         assert!(is_text(&paint(|_, _| false), 400));
+    }
+
+    #[test]
+    fn a_map_of_few_colours_is_not_text() {
+        // another colour at every pixel, and nothing on the left part
+        let map = |blank: usize| -> Vec<u8> {
+            (0..400 * 300).flat_map(|i| match i % 400 < blank {
+                true => [255; 4],
+                false => [(i % 400 * 3 + i / 400) as u8, 90, 20, 0],
+            }).collect()
+        };
+        assert!(few_colours(&map(0)));
+        assert!(!is_text(&map(0), 400));
+        assert!(!is_text(&map(160), 400));
     }
 
     #[test]
