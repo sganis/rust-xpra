@@ -17,7 +17,7 @@ An Xpra display on a node, with no scheduler: --node makes the difference.
   xpra.py --node NODE start xterm       on a free display, which it says (or --display 100)
   xpra.py --node NODE --display 100 attach | detach | stop | apps | info
   xpra.py --node NODE list | version
-  xpra.py --node NODE --bench           the portable server and the Rust one, in a table (2 minutes)
+  xpra.py --node NODE bench             the portable server and the Rust one, in a table (2 minutes)
 
 --display can be left out when there is only one session on the node. --timeout SECONDS waits
 longer for a slow node, and for the first window.
@@ -39,8 +39,8 @@ in ~/src/rust-xpra-server on the node. Variables change them, and the rest:
   XPRA_MANAGER    there: this file (src/rust-xpra-server/scripts/xpra.py)
   XPRA_SERVER     there: the xpra of rust-xpra (src/rust-xpra-server/target/release/xpra)
   XPRA_PYTHON     there: python, 3.8 or later (python3)
-  XPRA_PORTABLE   there: the portable xpra, for --bench (xpra)
-  XPRA_VGLRUN     there: that of VirtualGL, for the OpenGL of --bench (in ~/virtualgl/bin,
+  XPRA_PORTABLE   there: the portable xpra, for bench (xpra)
+  XPRA_VGLRUN     there: that of VirtualGL, for the OpenGL of bench (in ~/virtualgl/bin,
                   /opt/VirtualGL/bin or on the PATH)
 
 Those that are there start at the home, or are absolute.
@@ -725,7 +725,7 @@ def this_pc():
 
 def bench(args):
     if os.name != "nt":
-        fail("--bench runs on the PC, where the windows are")
+        fail("bench runs on the PC, where the windows are")
     global deadline
     deadline = None
     ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))     # real pixels
@@ -788,7 +788,7 @@ NEED_KEY = {"attach", "detach", "stop", "status", "diagnose", "forget"}
 def parse(argv):
     # argparse has treated a `--` before the command in different ways over the years
     split = argv.index("--") if "--" in argv else len(argv)
-    argv, command = ["bench" if word == "--bench" else word for word in argv[:split]], argv[split + 1:]
+    argv, command = argv[:split], argv[split + 1:]
     common = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
     common.add_argument("--node", help="use a display on this node, with no scheduler (XPRA_NODE)")
     common.add_argument("--display", type=int, help="the display on --node")
