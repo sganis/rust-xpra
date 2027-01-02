@@ -17,10 +17,10 @@ An Xpra display on a node, with no scheduler: --node makes the difference.
   xpra.py --node NODE start xterm       on a free display, which it says (or --display 100)
   xpra.py --node NODE --display 100 attach | detach | stop | apps | info
   xpra.py --node NODE list | version
-  xpra.py --node NODE --bench           the portable server and the Rust one: a report with both
-                                        machines, the times, the CPU and the memory (1.5 minutes)
+  xpra.py --node NODE --bench           the portable server and the Rust one, in a table (2 minutes)
 
---display can be left out when there is only one session on the node.
+--display can be left out when there is only one session on the node. --timeout SECONDS waits
+longer for a slow node, and for the first window.
 
 The cluster runs this same file, which has to be there, at the path in XPRA_MANAGER, and the xpra
 of rust-xpra, at the one in XPRA_SERVER. An application starts with the first client, to draw
@@ -30,6 +30,8 @@ The paths are those of development: a checkout of rust-xpra here, built, and a b
 in ~/src/rust-xpra-server on the node. Variables change them, and the rest:
 
   XPRA_HOST       the login host, where qsub is (fedora)
+  XPRA_NODE       the node, where --node is left out (none); list, attach, detach and stop are
+                  then for the node, not for the cluster
   XPRA_USER       the user there (the one of this PC)
   XPRA_PROXY      a ProxyCommand, for hosts that are only reached through something
   XPRA_SSH        ssh.exe (that of Windows, or the one on the PATH)
@@ -38,6 +40,7 @@ in ~/src/rust-xpra-server on the node. Variables change them, and the rest:
   XPRA_SERVER     there: the xpra of rust-xpra (src/rust-xpra-server/target/release/xpra)
   XPRA_PYTHON     there: python, 3.8 or later (python3)
   XPRA_PORTABLE   there: the portable xpra, for --bench (xpra)
+  XPRA_VGLRUN     there: that of VirtualGL, for the OpenGL of --bench (virtualgl/bin/vglrun)
 
 Those that are there start at the home, or are absolute.
 """
@@ -46,6 +49,7 @@ import argparse
 import ctypes
 import hashlib
 import json
+import math
 import os
 import random
 import re
@@ -85,12 +89,14 @@ def there(name, default):
 
 
 HOST = setting("HOST", "fedora")
+NODE = setting("NODE", None)
 USER = setting("USER", os.environ.get("USERNAME", ""))
 PROXY = setting("PROXY", "")
 MANAGER = there("MANAGER", f"{CHECKOUT}/scripts/xpra.py")
 REMOTE_XPRA = there("SERVER", f"{CHECKOUT}/target/release/xpra")    # with an Xvfb beside it
 REMOTE_PYTHON = there("PYTHON", "python3")
 REMOTE_PORTABLE = there("PORTABLE", "xpra")
+REMOTE_VGLRUN = there("VGLRUN", "virtualgl/bin/vglrun")
 
 # that of Windows first: Git's, which may be on the PATH before it, takes 15 ms more for every answer
 SSH = Path(setting("SSH", shutil.which("ssh", path=r"C:\Windows\System32\OpenSSH") or shutil.which("ssh")
@@ -102,13 +108,19 @@ LOGS = Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir())) / "xpra" / "l
 
 LIMIT = 9               # seconds from the command, or from leaving the queue, to a window or an error
 deadline = time.monotonic() + LIMIT     # None while a session waits for its turn in the queue
+WINDOW = 10             # seconds to stay for the first window of an application, which may open it later
 KEEP_DAYS = 7           # logs here, and sessions that are over there
 OVER = ("stopped", "failed")
+NO_SERVER = 34          # how an xpra without the server ends: it takes the action for an address
 
 verbose = False
 
 
 def fail(message):
+    late = re.search(r"\bin (\d+) seconds", message)
+    if late and deadline:
+        rest = re.sub(r"--timeout[ =]\d+ ", "", subprocess.list2cmdline(sys.argv[1:]))
+        message += f"\ntry again with more time: python {sys.argv[0]} --timeout {2 * int(late[1])} {rest}"
     raise SystemExit(f"error: {message}")
 
 
@@ -136,7 +148,8 @@ def remote(node, command, text, hold=False):
     keeps stdin open, which tells the cluster that somebody is still waiting."""
     if not SSH.is_file():
         fail(f"no ssh in {SSH}")
-    debug(f"{USER}@{node}: {command}")
+    debug(f"ssh {USER}@{node} runs: {text.strip() if command == 'sh -s' else command}")
+    started = time.monotonic()
     with tempfile.TemporaryFile() as errors:
         process = subprocess.Popen(
             [*ssh_words(), f"{USER}@{node}", command], stdin=subprocess.PIPE,
@@ -158,12 +171,21 @@ def remote(node, command, text, hold=False):
         except OSError:
             pass            # ssh ended already; its status says why
         for line in process.stdout:
-            yield line.decode(errors="replace")
-        if process.wait() != 0:
+            line = line.decode(errors="replace")
+            debug(f"  it prints: {line.rstrip()}")
+            yield line
+        process.wait()
+        errors.seek(0)
+        lines = errors.read().decode(errors="replace").strip().splitlines()
+        for line in lines:
+            debug(f"  it prints, as an error: {line}")
+        debug(f"  it ended with exit {process.returncode}, after {time.monotonic() - started:.1f} seconds")
+        if process.returncode != 0:
             if late.is_set():
                 fail(f"{node} did not answer in {LIMIT} seconds")
-            errors.seek(0)
-            lines = errors.read().decode(errors="replace").strip().splitlines()
+            if process.returncode == NO_SERVER:
+                fail(f"{REMOTE_XPRA} on {node} has no server in it: build the server branch of rust-xpra"
+                     " there, or set XPRA_SERVER to one that has it")
             fail(f"{node}: " + ("\n".join(lines[-3:]) or f"exit {process.returncode}"))
 
 
@@ -175,7 +197,6 @@ def server(action, key="", request=None, node=HOST):
     for line in remote(node, command, json.dumps(request) + "\n", hold=True):
         if not line.startswith("{"):
             continue        # what the user's login scripts print
-        debug(line.strip())
         record = json.loads(line)
         if "error" in record and "key" not in record:
             fail(record["error"])
@@ -229,14 +250,15 @@ def start_client(remote_xpra, target, stream, *options, **environment):
     # the proxy is the only thing that a client with its own ssh takes in --ssh
     command = [str(XPRA), *([f"--ssh=ssh '-oProxyCommand={PROXY}'"] if PROXY else []),
                f"--remote-xpra={remote_xpra}", *options, target]
-    debug(subprocess.list2cmdline(command))
+    debug(f"the client on this PC: {subprocess.list2cmdline(command)}")
     return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stream,
                             stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW,
                             env={**os.environ, "XPRA_SSH_ACCEPT_NEW_HOST": "yes", **environment})
 
 
-def launch(name, target, remote_xpra, hint):
+def launch(name, target, remote_xpra, hint, window_limit=0):
     """Start the Xpra client and stay until there is a window, or a reason why not."""
+    until = time.monotonic() + window_limit
     if not XPRA.is_file():
         fail(f"no Xpra client in {XPRA}")
     LOGS.mkdir(parents=True, exist_ok=True)
@@ -244,7 +266,7 @@ def launch(name, target, remote_xpra, hint):
         if time.time() - old.stat().st_mtime > KEEP_DAYS * 86400:
             old.unlink(missing_ok=True)
     log = LOGS / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}.log"
-    debug(f"log: {log}")
+    debug(f"its log: {log}")
     with log.open("wb") as stream:
         process = start_client(remote_xpra, target, stream, "--reconnect=yes",
                                f"--timeout={LIMIT - 2}")        # so that the client gets to say why
@@ -252,16 +274,20 @@ def launch(name, target, remote_xpra, hint):
         code, text = process.poll(), log.read_text(encoding="utf-8", errors="replace")
         window = re.search(r"\] new window \S+ : (.*)", text)
         if code is not None:
-            fail(f"the Xpra client ended (exit {code}): {client_error(text)}\nlog: {log}")
+            reason = client_error(text)
+            application = reason.partition("error: the application ")[2]
+            fail(f"the application {application}" if application else
+                 f"the Xpra client ended (exit {code}): {reason}\nlog: {log}")
         if window:
             print(f"attached: window {window.group(1)}")
             return
         if time.monotonic() > deadline:
-            if "startup complete" in text:
-                print(f"attached, no window yet: the application may take longer to open one; see: {hint}")
+            if "startup complete" not in text:
+                kill(process.pid)
+                fail(f"the Xpra client did not connect in {LIMIT} seconds\nlog: {log}")
+            if time.monotonic() > until:
+                print(f"attached, no window yet: it shows here once the application opens it; see: {hint}")
                 return
-            kill(process.pid)
-            fail(f"the Xpra client did not connect in {LIMIT} seconds\nlog: {log}")
         time.sleep(0.2)
 
 
@@ -388,19 +414,26 @@ def direct(args):
         if not args.command:
             fail(f"no command: xpra.py --node {node} start COMMAND")
         name = shlex.quote(Path(args.command[0]).name)
-        # it writes the display once it is ready, and nothing if it could not start
-        ready = [line.strip() for line in remote(
+        debug(f"start {args.command[0]} on {node}, on {display or 'a free display'}: it prints the number when ready")
+        timeout = f" --timeout={args.timeout}" if args.timeout else ""
+        # it writes the display once it is ready, or why it could not start
+        said = [line.strip() for line in remote(
             node, "sh -s", f"setsid nohup {REMOTE_XPRA} start {display} --displayfd=3 --session-name={name}"
-            f" -- {shlex.join(args.command)} 3>&1 < /dev/null > /dev/null 2>&1 &\n") if line.strip().isdigit()]
+            f"{timeout} -- {shlex.join(args.command)} 3>&1 < /dev/null > /dev/null 2>&1 &\n")]
+        ready = [line for line in said if line.isdigit()]
+        why = "".join(": " + line.removeprefix("error: ") for line in said if line.startswith("error: "))
+        if not ready:
+            debug("no number, so it did not start; list the sessions there, to find out why")
         if not ready and display in sessions():     # which says so if there is no xpra at all
             fail(f"{display} on {node} has an application already; leave --display out for a free one")
         if not ready:
-            fail(f"{node} could not start a session"
+            fail(f"{node} could not start a session{why}"
                  + (f" on {display}; leave --display out for a free one" if display else ""))
         display = f":{ready[0]}"
         print(f"{node}{display} is ready")
         deadline = time.monotonic() + LIMIT
     elif args.action not in ("list", "version"):
+        debug(f"list the sessions on {node}, to find {display or 'the only one'}")
         live = sessions()
         if display and display not in live:
             fail(f"there is no session {display} on {node}; there is: {' '.join(live) or 'none'}")
@@ -410,11 +443,13 @@ def direct(args):
         display = display or live[0]
     if args.action == "attach" or (args.action == "start" and not args.no_attach):
         target = f"ssh://{USER}@{node}/{display[1:]}"
+        debug(f"look for a client on this PC that shows {target} already, or else start one")
         if any(target == other for _pid, _key, other in local_clients()):
             print(f"{node}{display} is already attached")
             return
         launch(f"{node}-{display[1:]}", target, REMOTE_XPRA,
-               f"xpra.py --node {node} --display {display[1:]} apps")
+               f"xpra.py --node {node} --display {display[1:]} apps",
+               (args.timeout or WINDOW) if args.action == "start" else 0)
     elif args.action in ("stop", "detach"):
         xpra(f"{args.action} {display}")
         print(f"{node}{display}  " + ("stopped" if args.action == "stop"
@@ -437,14 +472,15 @@ def direct(args):
 # client's window: each has its number drawn in black and white blocks, read back from there.
 
 TITLE, SIZE = "Xpra bench", (1200, 900)     # of the program's window
+GL_TITLE = TITLE + ", OpenGL"
 BLOCK = 32              # the number is 16 blocks of this size, at the top left
 LETTER = 600, 400, 24, 20       # where the small change is
 RATE = 30               # pictures a second, when it moves by itself
 TURN = 12               # different pictures in a turn of the 3D view, to and fro
 KINDS = ("portable", "rust")
-TESTS = (("view", "A 3D view that moves"), ("map", "A colour map that moves, as a seismic section"),
-         ("scroll", "Text that scrolls"))
-CLICKS = (("letter", "A letter"), ("page", "The whole window"))
+TESTS = (("view", "3D view, drawn before"), ("map", "Seismic map"), ("scroll", "Text that scrolls"),
+         ("gl", "OpenGL, with VirtualGL"))
+CLICKS = (("letter", "Click: a letter"), ("page", "Click: the whole window"))
 ROUNDS, CLICK_COUNT, WARM_UP, SECONDS = 2, 15, 1, 3
 
 
@@ -464,6 +500,7 @@ class Node:
             f"command -v $p > /dev/null || {{ echo no {REMOTE_PYTHON} >&2; exit 1; }}\n"
             f"d=$(mktemp -d /tmp/xpra-bench-XXXXXX) && head -c {len(source)} > $d/xpra.py &&"
             f" XPRA_SERVER={shlex.quote(REMOTE_XPRA)} XPRA_PORTABLE={shlex.quote(REMOTE_PORTABLE)}"
+            f" XPRA_VGLRUN={shlex.quote(REMOTE_VGLRUN)}"
             f" exec $p -Es $d/xpra.py _bench $d\n")
         try:
             self.process.stdin.write(text.encode() + source)
@@ -514,7 +551,7 @@ class Node:
 class Window:
     """The client's window: what it shows, and a mouse for it that is not the user's."""
 
-    def __init__(self, process, limit=10):
+    def __init__(self, process, title=TITLE, limit=10):
         self.user, self.gdi = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
         handle, number = ctypes.c_void_p, ctypes.c_int
         for function, result, arguments in (
@@ -522,7 +559,6 @@ class Window:
                 (self.user.PostMessageW, number, [handle, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]),
                 (self.user.GetWindowThreadProcessId, ctypes.c_uint, [handle, handle]),
                 (self.user.GetWindowTextW, number, [handle, ctypes.c_wchar_p, number]),
-                (self.user.GetClientRect, number, [handle, handle]),
                 (self.gdi.CreateCompatibleDC, handle, [handle]),
                 (self.gdi.CreateDIBSection, handle, [handle, handle, ctypes.c_uint, handle, handle, ctypes.c_uint]),
                 (self.gdi.SelectObject, handle, [handle, handle]),
@@ -533,7 +569,7 @@ class Window:
         self.copy = self.gdi.CreateCompatibleDC(None)
         self.gdi.SelectObject(self.copy, self.gdi.CreateDIBSection(
             self.copy, header, 0, ctypes.byref(self.pixels), None, 0))
-        self.process, self.handle = process, None
+        self.process, self.title, self.handle = process, title, None
         end = time.monotonic() + limit
         while not self.handle:
             if process.poll() is not None or time.monotonic() > end:
@@ -550,16 +586,11 @@ class Window:
             owner, title = ctypes.c_uint(), ctypes.create_unicode_buffer(40)
             self.user.GetWindowThreadProcessId(handle, ctypes.byref(owner))
             self.user.GetWindowTextW(handle, title, 40)
-            if owner.value == pid and title.value == TITLE:
+            if owner.value == pid and title.value == self.title:
                 found.append(handle)
             return 1
         self.user.EnumWindows(look, None)
         return found[0] if found else None
-
-    def size(self):
-        box = (ctypes.c_int * 4)()
-        self.user.GetClientRect(self.handle, box)
-        return box[2], box[3]
 
     def row(self, x, y, width):
         """Which pixels of a piece of a row are light."""
@@ -604,20 +635,7 @@ def median(values):
     return (ordered[(len(ordered) - 1) // 2] + ordered[len(ordered) // 2]) / 2
 
 
-def codecs(log, since, until_):
-    """What came between two moments, by the client's log: {codec: pictures}."""
-    counts = {}
-    for stamp, codec in re.findall(r'^(\S+Z) .* got \d+x\d+ "(\w+)" draw packet', log, re.M):
-        if since <= stamp <= until_:
-            counts[codec] = counts.get(codec, 0) + 1
-    return counts
-
-
-def stamp():
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"       # as in that log
-
-
-def bench_round(node, kind):
+def bench_round(node, kind, tests):
     """One server, from its start to its end: {name: number}."""
     result = {}
     began = time.perf_counter_ns()
@@ -625,7 +643,7 @@ def bench_round(node, kind):
     log = LOGS / f"bench-{kind}-{time.strftime('%Y%m%d-%H%M%S')}.log"
     with log.open("wb") as stream:
         client = start_client(started["xpra"], f"ssh://{USER}@{node.name}/{started['display']}", stream,
-                              "-v", XPRA_DESKTOP_SCALING="off")
+                              XPRA_DESKTOP_SCALING="off")
     try:
         window = Window(client)
         while not window.number():
@@ -633,14 +651,14 @@ def bench_round(node, kind):
                 raise Failure("the client showed no picture")
             time.sleep(0.0005)
         shown = time.perf_counter_ns()
-        result.update(start=(shown - began) / 1e9, window=window.size())
+        result["start"] = (shown - began) / 1e9
         time.sleep(1)
         for name, _title in CLICKS:
             number = window.number()
             node.ask("mode", name)
             window.until(window.number, number + 1)
             time.sleep(1)
-            times, since = [], stamp()
+            times = []
             for count in range(1, CLICK_COUNT + 1):
                 time.sleep(0.1 + 0.05 * random.random())
                 began = time.perf_counter_ns()
@@ -652,32 +670,34 @@ def bench_round(node, kind):
                 times.append((ended - began) / 1e6)
                 time.sleep(0.03)
                 window.click(False)
-            time.sleep(0.1)
-            result[name] = times
-            result[name + " codec"] = codecs(log.read_text("utf-8", "replace"), since, stamp())
-        for name, _title in TESTS:
+            result[name] = median(times)
+        for name, _title in tests:
             node.ask("mode", name)
+            if name == "gl":        # the program starts again, with VirtualGL and another window
+                try:
+                    window = Window(client, GL_TITLE)
+                except Failure as failure:
+                    print(f"  no OpenGL: {failure}", flush=True)
+                    break
             time.sleep(WARM_UP)
             ahead, _trips = node.clock()
-            first, since, seen = node.ask("sample"), stamp(), {}
+            first, seen = node.ask("sample"), {}
             end = time.perf_counter_ns() + SECONDS * 10 ** 9
             while (now := time.perf_counter_ns()) < end:
                 seen.setdefault(window.number(), now)
                 time.sleep(0.0005)
             window.check()
-            last, to = node.ask("sample"), stamp()
+            last = node.ask("sample")
             drawn = dict(node.ask("drawn")["pictures"])
-            seconds = last["at"] - first["at"]
+            cpu = (last["cpu"] - first["cpu"]) / (last["at"] - first["at"])
             delays = [(when + ahead - drawn[number]) / 1e6
                       for number, when in list(seen.items())[1:] if number in drawn]
             if not delays:
                 raise Failure(f"{kind}: no new picture in {SECONDS} seconds")
             result.update({
-                name: delays, name + " shown": len(delays) / SECONDS,
-                name + " cpu": 100 * (last["cpu"] - first["cpu"]) / seconds,
-                name + " data": 8 * (last["sent"] - first["sent"]) / seconds / 1e6,
-                name + " codec": codecs(log.read_text("utf-8", "replace"), since, to),
-                "memory": last["memory"] / 1e6})
+                name: median(delays), name + " shown": len(delays) / SECONDS,
+                name + " cpu": 1000 * cpu / (len(delays) / SECONDS)})
+            result.setdefault("memory", last["memory"] / 1e6)
         return result
     finally:
         try:
@@ -688,31 +708,10 @@ def bench_round(node, kind):
 
 
 def this_pc():
-    """What the report says of this PC."""
     import winreg
-
-    def value(path, name):
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path) as key:
-            return str(winreg.QueryValueEx(key, name)[0]).strip()
-    system = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"
-    processor = value(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString")
-    build = value(system, "CurrentBuildNumber")
-    edition = value(system, "ProductName")
-    if int(build) >= 22000:         # Windows 11 still calls itself 10 there
-        edition = edition.replace("Windows 10", "Windows 11")
-    memory = (ctypes.c_ulonglong * 8)()
-    ctypes.cast(memory, ctypes.POINTER(ctypes.c_uint))[0] = ctypes.sizeof(memory)
-    ctypes.windll.kernel32.GlobalMemoryStatusEx(memory)
-    power = (ctypes.c_ubyte * 12)()
-    ctypes.windll.kernel32.GetSystemPowerStatus(power)
-    user = ctypes.windll.user32
-    version = subprocess.run([str(XPRA), "--version"], stdin=subprocess.DEVNULL, capture_output=True,
-                             text=True, timeout=LIMIT).stdout.strip()
-    return [f"{socket.gethostname()}, {edition}, build {build}",
-            f"{processor}, {os.cpu_count()} threads, {memory[1] / 2 ** 30:.0f} GB,"
-            f" {'on battery' if power[0] == 0 else 'plugged in'}",
-            f"screen {user.GetSystemMetrics(0)}x{user.GetSystemMetrics(1)} at"
-            f" {user.GetDpiForSystem() * 100 // 96} %; client {version} ({digest(XPRA)})"]
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
+        processor = winreg.QueryValueEx(key, "ProcessorNameString")[0].strip()
+    return f"{processor}, {os.cpu_count()} threads; client {digest(XPRA)}"
 
 
 def bench(args):
@@ -729,11 +728,12 @@ def bench(args):
     try:
         there = node.ask("about")
         trips = [trip / 1e6 for trip in node.clock()[1]]
-        print("about a minute and a half; leave the PC alone meanwhile", flush=True)
+        tests = [test for test in TESTS if test[0] != "gl" or there["gl"]]
+        print("about two minutes; leave the PC alone meanwhile", flush=True)
         for turn in range(ROUNDS):
             for kind in KINDS[::-1] if turn % 2 else KINDS:
                 print(f"  {kind}, {turn + 1} of {ROUNDS}", flush=True)
-                results[kind].append(bench_round(node, kind))
+                results[kind].append(bench_round(node, kind, tests))
     except Failure as failure:
         fail(f"{failure}\nlogs: {LOGS}")
     finally:
@@ -747,48 +747,23 @@ def bench(args):
 
 
 def report(name, here, there, trips, results):
-    """Each number is the median of the rounds, with the lowest and the highest beside it."""
-    def row(title, get, form):
+    """A table, where each number is the median of the rounds."""
+    def row(title, key, form):
         cells = []
         for kind in KINDS:
-            values = [get(result) for result in results[kind]]
-            low, high = form.format(min(values)), form.format(max(values))
-            cells.append(f"{form.format(median(values)):<13}"
-                         + (f"({low.split()[0]} to {high.split()[0]})" if low != high else ""))
-        return f"{title:<32}{cells[0]:<30}{cells[1]}".rstrip()
-
-    def codec(key):
-        cells = []
-        for kind in KINDS:
-            counts = {}
-            for result in results[kind]:
-                for name, count in result[key + " codec"].items():
-                    counts[name] = counts.get(name, 0) + count
-            cells.append(", ".join(f"{name} {count}" for name, count in
-                                   sorted(counts.items(), key=lambda item: -item[1])))
-        return f"{'  pictures sent, by codec':<32}{cells[0]:<30}{cells[1]}"
-    sizes = sorted({result["window"] for kind in KINDS for result in results[kind]})
-    lines = [f"Xpra on {name}: the portable server and the Rust one, {time.strftime('%Y-%m-%d %H:%M')}", "",
-             *(f"{title:<10}{line}" for title, line in zip(("Windows", "", ""), here)),
-             *(f"{title:<10}{line}" for title, line in zip(("Linux", "", ""), there["machine"])),
-             f"{'Network':<10}ssh{' through a proxy' if PROXY else ''}, round trip {median(trips):.1f} ms",
-             f"{'Window':<10}{' and '.join(f'{width}x{height}' for width, height in sizes)}", "",
-             f"{'':<32}{'portable':<30}rust",
-             row("Start, to the first picture", lambda result: result["start"], "{:.1f} s"),
-             row("Memory, without the X server", lambda result: result["memory"], "{:.0f} MB")]
-    for key, title in CLICKS:
-        lines += ["", f"{title}, from the click to the window",
-                  row("  time", lambda result: median(result[key]), "{:.0f} ms"),
-                  codec(key)]
+            values = [result[key] for result in results[kind] if key in result]
+            cells.append(form.format(median(values)) if values else "-")
+        return f"{title:<32}{cells[0]:>10}{cells[1]:>10}"
+    lines = [f"Xpra bench, {name}, {time.strftime('%Y-%m-%d %H:%M')}", "",
+             f"PC       {here}", f"Node     {there['machine']}", f"Servers  {there['servers']}",
+             f"Network  {median(trips):.1f} ms, there and back{', through a proxy' if PROXY else ''}", "",
+             f"{'':<32}{KINDS[0]:>10}{KINDS[1]:>10}",
+             row("Start", "start", "{:.1f} s"), row("Memory", "memory", "{:.0f} MB"),
+             *(row(title, key, "{:.0f} ms") for key, title in CLICKS)]
     for key, title in TESTS:
-        lines += ["", f"{title}, {RATE} pictures a second",
-                  row("  shown", lambda result: result[key + " shown"], "{:.1f} /s"),
-                  row("  delay, drawn to shown", lambda result: median(result[key]), "{:.0f} ms"),
-                  row("  CPU on the node, of a core", lambda result: result[key + " cpu"], "{:.0f} %"),
-                  row("  data", lambda result: result[key + " data"], "{:.1f} Mbit/s"), codec(key)]
-    return "\n".join([*lines, "", "h264 and jpeg approximate a picture. The Rust server's webp is exact, and costs"
-                      " more.", "CPU is that of the server, its X server and its proxy, not of the program.",
-                      "The delays compare two clocks, and can be off by half the network's round trip."])
+        lines += ["", title, row("  pictures a second", key + " shown", "{:.0f}"),
+                  row("  delay", key, "{:.0f} ms"), row("  CPU for each picture", key + " cpu", "{:.0f} ms")]
+    return "\n".join([*lines, "", f"The program draws {RATE} pictures a second, at most. The CPU is the server's."])
 
 
 CLUSTER = {"submit", "list", "attach", "detach", "stop", "status", "diagnose", "forget", "clients"}
@@ -801,9 +776,11 @@ def parse(argv):
     split = argv.index("--") if "--" in argv else len(argv)
     argv, command = ["bench" if word == "--bench" else word for word in argv[:split]], argv[split + 1:]
     common = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
-    common.add_argument("--node", help="use a display on this node, with no scheduler")
+    common.add_argument("--node", help="use a display on this node, with no scheduler (XPRA_NODE)")
     common.add_argument("--display", type=int, help="the display on --node")
-    common.add_argument("-v", "--verbose", action="store_true", help="show what is run")
+    common.add_argument("--timeout", type=int, metavar="SECONDS", help=f"wait longer than {LIMIT} seconds")
+    common.add_argument("-v", "--verbose", action="store_true",
+                        help="explain each step: what is run, and what it answers")
     parser = argparse.ArgumentParser(description=__doc__, parents=[common],
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     actions = parser.add_subparsers(dest="action", required=True, metavar="ACTION")
@@ -821,18 +798,21 @@ def parse(argv):
         if name in NEED_KEY:
             action.add_argument("key", nargs="?")
     args = parser.parse_args(argv)
-    for name, default in (("node", None), ("display", None), ("verbose", False), ("key", None),
-                          ("all", False), ("command", [])):
+    for name, default in (("node", NODE if args.action in DIRECT else None), ("display", None), ("verbose", False),
+                          ("timeout", None),
+                          ("key", None), ("all", False), ("command", [])):
         setattr(args, name, getattr(args, name, default))
     args.command += command
+    if args.timeout is not None and args.timeout < LIMIT:
+        parser.error(f"--timeout takes {LIMIT} seconds or more")
     if args.display is not None and not args.node:
         parser.error("--display needs --node")
     if args.node and args.action not in DIRECT:
         parser.error(f"{args.action} is for the cluster: leave --node out")
     if not args.node and args.action not in CLUSTER:
-        parser.error(f"{args.action} needs --node (on the cluster: submit and attach)")
+        parser.error(f"{args.action} needs --node or XPRA_NODE (on the cluster: submit and attach)")
     if args.node and (args.key or args.all):
-        parser.error("a session key goes without --node")
+        parser.error("a session key, or --all, goes without --node and XPRA_NODE")
     if not args.node and args.action in NEED_KEY and bool(args.key) == args.all:
         parser.error(f"{args.action} needs a session key" + (" or --all" if args.action == "stop" else ""))
     if args.key and not re.fullmatch(r"[0-9a-f]{8}", args.key):
@@ -841,10 +821,12 @@ def parse(argv):
 
 
 def main():
-    global verbose
+    global verbose, LIMIT, deadline
     sys.stdout.reconfigure(errors="replace")        # a window title can be in any script
     args = parse(sys.argv[1:])
     verbose = args.verbose
+    if args.timeout:
+        LIMIT, deadline = args.timeout, time.monotonic() + args.timeout
     (bench if args.action == "bench" else direct if args.node else cluster)(args)
 
 
@@ -1138,16 +1120,18 @@ def die_with_worker():
     ctypes.CDLL(None).prctl(1, signal.SIGTERM)      # PR_SET_PDEATHSIG
 
 
-def read_display(descriptor):
+def read_display(descriptor, limit=NODE_LIMIT):
     """xpra writes its display there once it takes connections; it closes it if it fails."""
-    text, deadline = b"", time.monotonic() + NODE_LIMIT
+    text, deadline = b"", time.monotonic() + limit
     while not text.endswith(b"\n"):
         if not select.select([descriptor], [], [], max(0, deadline - time.monotonic()))[0]:
-            raise Failure(f"xpra was not ready after {NODE_LIMIT} seconds")
+            raise Failure(f"xpra was not ready after {limit} seconds")
         chunk = os.read(descriptor, 64)
         if not chunk:
             raise Failure("xpra ended before it was ready")
         text += chunk
+    if text.startswith(b"error: "):
+        raise Failure(text.decode().strip().removeprefix("error: "))
     return text.decode().strip()
 
 
@@ -1239,15 +1223,13 @@ def about():
     system = dict(re.findall(r'^(\w+)="?([^"\n]*)', Path("/etc/os-release").read_text(), re.M))
     processor = Path("/proc/cpuinfo").read_text()
     model = re.search(r"^model name\s*: (.*)", processor, re.M)
-    memory = re.search(r"^MemTotal:\s+(\d+)", Path("/proc/meminfo").read_text(), re.M)
     portable = Path(shutil.which(REMOTE_PORTABLE) or REMOTE_PORTABLE).resolve().parent.parent.name
-    return {"machine": [
-        f"{hostname()}, {system.get('PRETTY_NAME')}, kernel {os.uname().release}",
-        f"{model.group(1) if model else os.uname().machine}, {os.cpu_count()} threads,"
-        f" {int(memory.group(1)) / 2 ** 20:.0f} GB{', a virtual machine' if ' hypervisor' in processor else ''},"
-        f" load {os.getloadavg()[0]:.2f}",
-        f"portable: {run([REMOTE_PORTABLE, '--version']).stdout.strip()} ({portable}); rust:"
-        f" {run([REMOTE_XPRA, '--version']).stdout.strip()} ({digest(REMOTE_XPRA)})"]}
+    return {"machine": f"{model.group(1) if model else os.uname().machine}, {os.cpu_count()} threads"
+                       f"{', a virtual machine' if ' hypervisor' in processor else ''}, {system.get('PRETTY_NAME')},"
+                       f" load {os.getloadavg()[0]:.1f}",
+            "servers": f"portable {run([REMOTE_PORTABLE, '--version']).stdout.strip()} ({portable}); rust"
+                       f" {run([REMOTE_XPRA, '--version']).stdout.strip()} ({digest(REMOTE_XPRA)})",
+            "gl": os.access(REMOTE_VGLRUN, os.X_OK)}
 
 
 def draw_sources(directory):
@@ -1282,10 +1264,77 @@ def draw_sources(directory):
     (directory / "scroll").write_bytes(text.tobytes("raw", "BGRX"))
 
 
-def scene(directory):
+class Surface:
+    """With OpenGL: a surface that turns, with light on it."""
+
+    def __init__(self, display, window):
+        gl = self.gl = ctypes.CDLL("libGL.so.1")
+        self.display, self.window = display, window
+        pointer, number, real, natural = ctypes.c_void_p, ctypes.c_int, ctypes.c_float, ctypes.c_ulong
+        for name, result, arguments in (
+                ("glXChooseVisual", pointer, [pointer, number, pointer]),
+                ("glXCreateContext", pointer, [pointer, pointer, pointer, number]),
+                ("glXMakeCurrent", number, [pointer, natural, pointer]),
+                ("glXSwapBuffers", None, [pointer, natural]),
+                ("glFrustum", None, [ctypes.c_double] * 6), ("glTranslatef", None, [real] * 3),
+                ("glRotatef", None, [real] * 4), ("glClearColor", None, [real] * 4),
+                ("glInterleavedArrays", None, [number, number, pointer]),
+                ("glDrawElements", None, [number, number, number, pointer])):
+            function = getattr(gl, name)
+            function.restype, function.argtypes = result, arguments
+        visual = gl.glXChooseVisual(display, 0, (number * 5)(4, 5, 12, 16, 0))  # RGBA, DOUBLEBUFFER, DEPTH_SIZE
+        context = visual and gl.glXCreateContext(display, visual, None, 1)
+        if not context or not gl.glXMakeCurrent(display, window, context):
+            raise Failure("no OpenGL")
+
+        def height(x, y):
+            waves = math.sin(5 * x + 2 * y) + math.sin(4 * y - 3 * x)
+            return 0.1 * waves + 0.02 * math.sin(25 * x) * math.sin(23 * y)
+        side, step, corners = 150, 0.001, []
+        for place in range(side * side):
+            x, y = place % side * 2 / (side - 1) - 1, place // side * 2 / (side - 1) - 1
+            z = height(x, y)
+            level = min(1, max(0, 0.5 + 2.5 * z))
+            corners += (level, 1 - abs(2 * level - 1), 1 - level, 1,                # the colour
+                        (z - height(x + step, y)) / step, (z - height(x, y + step)) / step, 1,     # the normal
+                        x, y, z)
+        squares = [place + corner for place in range(side * (side - 1)) if (place + 1) % side
+                   for corner in (0, 1, side + 1, side)]
+        # DEPTH_TEST, LIGHTING, LIGHT0, COLOR_MATERIAL, NORMALIZE
+        for what in (0x0B71, 0x0B50, 0x4000, 0x0B57, 0x0BA1):
+            gl.glEnable(what)
+        gl.glMatrixMode(0x1701)                     # PROJECTION
+        gl.glFrustum(-0.4, 0.4, -0.3, 0.3, 1, 10)
+        gl.glMatrixMode(0x1700)                     # MODELVIEW
+        corners = (real * len(corners))(*corners)   # read by glDrawElements
+        gl.glNewList(1, 0x1300)                     # COMPILE: it goes to the GPU once
+        gl.glInterleavedArrays(0x2A26, 0, corners)  # C4F_N3F_V3F
+        gl.glDrawElements(7, len(squares), 0x1405, (ctypes.c_uint * len(squares))(*squares))    # QUADS, UNSIGNED_INT
+        gl.glEndList()
+
+    def draw(self, shown):
+        gl = self.gl
+        gl.glDisable(0x0C11)                        # SCISSOR_TEST
+        gl.glClearColor(0.1, 0.1, 0.15, 1)
+        gl.glClear(0x4100)                          # COLOR and DEPTH
+        gl.glLoadIdentity()
+        gl.glTranslatef(0, 0, -2.8)
+        gl.glRotatef(-50, 1, 0, 0)
+        gl.glRotatef(shown, 0, 0, 1)
+        gl.glCallList(1)
+        gl.glEnable(0x0C11)
+        for i in range(16):
+            bit = shown >> i & 1
+            gl.glScissor(i * BLOCK, SIZE[1] - BLOCK, BLOCK, BLOCK)
+            gl.glClearColor(bit, bit, bit, 1)
+            gl.glClear(0x4000)
+        gl.glXSwapBuffers(self.display, self.window)
+
+
+def scene(directory, vglrun=None):
     """The program in the window. A picture is drawn off the window and copied there at once, with
     its number in it. `mode` says what comes next: a page or a letter for each click, or pictures
-    that move by themselves."""
+    that move by themselves. For OpenGL it starts itself again with `vglrun`, which is then none."""
     x11 = ctypes.CDLL("libX11.so.6")
     pointer, number, natural = ctypes.c_void_p, ctypes.c_int, ctypes.c_ulong
     for name, result, arguments in (
@@ -1311,13 +1360,14 @@ def scene(directory):
     screen, (width, height) = x11.XDefaultScreen(display), SIZE
     root, pen = x11.XRootWindow(display, screen), x11.XDefaultGC(display, screen)
     window = x11.XCreateSimpleWindow(display, root, 0, 0, width, height, 0, 0, 0)
-    x11.XStoreName(display, window, TITLE.encode())
+    x11.XStoreName(display, window, (TITLE if vglrun else GL_TITLE).encode())
     x11.XSelectInput(display, window, 1 << 2 | 1 << 15)        # ButtonPress, Expose
     sources = {}
     back = x11.XCreatePixmap(display, root, width, height, 24)
     log = (directory / "pictures").open("w", buffering=1)
     orders = os.open(directory / "mode", os.O_RDWR | os.O_NONBLOCK)
-    mode, shown, light = "page", 0, False
+    mode, shown, light = "page" if vglrun else "gl", 0, False
+    surface = None if vglrun else Surface(display, window)
 
     def fill(colour, *where):
         x11.XSetForeground(display, pen, 0xffffff if colour else 0)
@@ -1327,6 +1377,8 @@ def scene(directory):
         nonlocal shown
         shown += 1
         log.write(f"{shown} {time.time_ns()}\n")
+        if surface:
+            return surface.draw(shown)
         source = {"page": "view", "letter": "scroll"}.get(mode, mode)
         if source not in sources:       # not all at the start, which is timed
             data = (directory / source).read_bytes()
@@ -1359,13 +1411,15 @@ def scene(directory):
             ready = select.select([connection, orders], [], [], wait)[0]
             if orders in ready:
                 mode, light = os.read(orders, 64).decode().split()[-1], False
+                if mode == "gl":
+                    os.execv(vglrun, [vglrun, "-d", "egl", sys.executable, "-Es", __file__, "_scene", str(directory)])
                 picture()
                 due = time.monotonic() + 1 / RATE
                 continue
         while x11.XPending(display):
             x11.XNextEvent(display, event)
             kind = ctypes.cast(event, ctypes.POINTER(number))[0]
-            if kind == 12:                          # Expose
+            if kind == 12 and not surface:          # Expose
                 x11.XCopyArea(display, back, window, pen, 0, 0, width, height, 0, 0)
             elif kind == 4 and mode == "page":      # ButtonPress
                 picture()
@@ -1392,7 +1446,8 @@ class Bench:
         self.display = next(number for number in range(999, 100, -1)
                             if not os.path.exists(f"/tmp/.X11-unix/X{number}")
                             and not os.path.exists(f"/tmp/.X{number}-lock"))
-        program = [sys.executable, "-Es", str(self.directory / "xpra.py"), "_scene", str(self.directory)]
+        program = [sys.executable, "-Es", str(self.directory / "xpra.py"), "_scene", str(self.directory),
+                   REMOTE_VGLRUN]
         reader, writer = os.pipe()
         if kind == "rust":
             xpra = REMOTE_XPRA
@@ -1412,7 +1467,7 @@ class Bench:
                                            pass_fds=(writer,), preexec_fn=die_with_worker)
         os.close(writer)
         try:
-            read_display(reader)
+            read_display(reader, 25)        # nobody is waiting for a window
         except Failure as failure:
             raise Failure(f"{kind}: {failure}: {''.join(last_lines(self.directory / 'server.log'))}")
         finally:
@@ -1435,30 +1490,33 @@ class Bench:
             found |= more
         proxies = {pid for pid, (_parent, words, _ticks) in everything.items() if "_proxy" in words
                    and words[words.index("_proxy") + 1].lstrip(":") == str(self.display)}
-        return {pid: everything[pid][2] for pid in found | proxies if pid in everything}, proxies
+        return {pid: everything[pid][2] for pid in found | proxies if pid in everything}
 
     def sample(self):
-        ticks, proxies = self.processes()
-        memory = sent = 0
+        ticks, memory = self.processes(), 0
         for pid in ticks:
             try:
                 status = Path(f"/proc/{pid}/status").read_text()
                 if not status.startswith("Name:\tXvfb"):        # it holds our own pictures
                     memory += int(re.search(r"^VmRSS:\s+(\d+)", status, re.M)[1]) * 1024
-                if pid in proxies:
-                    sent += int(re.search(r"^wchar: (\d+)", Path(f"/proc/{pid}/io").read_text(), re.M)[1])
             except (OSError, TypeError):
                 pass            # it ended
         return {"at": time.monotonic(), "cpu": sum(ticks.values()) / os.sysconf("SC_CLK_TCK"),
-                "memory": memory, "sent": sent}
+                "memory": memory}
 
     def stop(self):
+        started = self.processes() if self.server else ()
         if self.server and self.server.poll() is None:
             self.server.terminate()
             try:
                 self.server.wait(8)
             except subprocess.TimeoutExpired:
                 self.server.kill()
+        for pid in started:     # a portable one that was not ready yet leaves its X server behind
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
         self.server = None
         return {}
 
@@ -1530,7 +1588,7 @@ if __name__ == "__main__":
         elif sys.argv[1:2] == ["_bench"]:
             bench_node(Path(sys.argv[2]))
         elif sys.argv[1:2] == ["_scene"]:
-            scene(Path(sys.argv[2]))
+            scene(Path(sys.argv[2]), *sys.argv[3:])
         else:
             main()
     except Failure as failure:
